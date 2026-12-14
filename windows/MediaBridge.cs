@@ -1,0 +1,246 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net.WebSockets;
+using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
+using System.Web.Script.Serialization;
+
+namespace CodexAurora {
+    internal static class Diagnostics {
+        internal static readonly string Folder = Path.Combine(Environment.GetFolderPath(
+            Environment.SpecialFolder.LocalApplicationData), "Codex Aurora");
+        static readonly object Gate = new object();
+        internal static bool Unavailable { get; private set; }
+
+        // Only constants and numeric counts from this process are written. Never log
+        // renderer strings, exceptions, raw requests, filenames or personal settings.
+        internal static void Write(string code) {
+            lock (Gate) {
+                try {
+                    Directory.CreateDirectory(Folder);
+                    string path = Path.Combine(Folder,"launcher.log");
+                    if (File.Exists(path) && new FileInfo(path).Length >= 262144) {
+                        if (File.Exists(path + ".previous")) File.Replace(path, path + ".previous", null);
+                        else File.Move(path, path + ".previous");
+                    }
+                    File.AppendAllText(path, DateTime.UtcNow.ToString("o") + " " + code + Environment.NewLine);
+                    Unavailable = false;
+                } catch (IOException) { Unavailable = true; }
+                  catch (UnauthorizedAccessException) { Unavailable = true; }
+            }
+        }
+    }
+
+    // The index belongs to the launched window, so a reconnect can resume outstanding jobs.
+    internal sealed class MediaSource {
+        MediaCatalog catalog;
+        internal object Scan(string id = null) {
+            if (id != null && !System.Text.RegularExpressions.Regex.IsMatch(id, "^lib-[a-fA-F0-9]{32}$")) return null;
+            var result = MediaCatalog.Discover(id);
+            if (id == null || catalog == null) catalog = result;
+            else if (result.Items.Count == 1 && !catalog.Items.Any(i=>i.Id==id)) catalog.Items.Add(result.Items[0]);
+            return new {
+                current = result.Current, groups = result.Groups, skipped = result.Skipped, missing = result.Missing,
+                rows = result.Items.Select(m => new {
+                    id = m.Id, name = m.Name, kind = m.Kind, source = m.Source,
+                    size = m.Bytes, poster = m.Poster != null
+                }).ToArray()
+            };
+        }
+
+        internal object Link(string remove, CancellationToken token) {
+            if (catalog == null) return null;
+            try {
+                if (remove == null) {
+                    string[] selected = null;
+                    var picker = new Thread(() => {
+                        try {
+                            using (var dialog = new System.Windows.Forms.OpenFileDialog()) {
+                                dialog.Title = "关联壁纸原文件";
+                                dialog.Multiselect = true;
+                                dialog.RestoreDirectory = true;
+                                dialog.Filter = "媒体文件|*.mp4;*.webm;*.mov;*.mkv;*.jpg;*.jpeg;*.gif;*.png;*.avif;*.webp";
+                                if (dialog.ShowDialog() == System.Windows.Forms.DialogResult.OK) selected = dialog.FileNames;
+                            }
+                        } catch { }
+                    });
+                    picker.IsBackground=true;
+                    picker.SetApartmentState(ApartmentState.STA);
+                    picker.Start();
+                    while (!picker.Join(150)) token.ThrowIfCancellationRequested();
+                    if (selected == null || token.IsCancellationRequested) return new { cancelled=true };
+                    MediaCatalog.UpdateLinks(selected,null);
+                } else {
+                    if (!catalog.Items.Any(m=>m.Id==remove && m.Source=="Linked")) return null;
+                    MediaCatalog.UpdateLinks(new string[0],remove);
+                }
+                return Scan();
+            } catch (IOException) { return null; }
+              catch (UnauthorizedAccessException) { return null; }
+        }
+
+        internal string Resolve(string id, bool poster) {
+            if (catalog == null || id == null) return null;
+            var item = catalog.Items.FirstOrDefault(x => x.Id == id);
+            if (item == null) return null;
+            string path = poster ? item.Poster : item.FilePath;
+            string type = path == null ? null : MediaCatalog.ContentType(path);
+            return type != null && type.StartsWith((poster ? "image" : item.Kind) + "/", StringComparison.Ordinal) ? path : null;
+        }
+    }
+
+    internal class MediaBridge : IDisposable {
+        const string Guard = "location.protocol==='app:'&&location.hostname==='-'&&location.pathname==='/index.html'&&document.body";
+        const string Instance = "window[Symbol.for('codex-aurora.desktop')]";
+        const string Service = Instance + "?.bridge";
+        readonly ClientWebSocket socket;
+        readonly MediaSource library;
+        readonly JavaScriptSerializer json = new JavaScriptSerializer { MaxJsonLength = 8388608 };
+        readonly byte[] buffer = new byte[8192];
+        int serial;
+
+        internal volatile string Status;
+        static readonly HashSet<string> Events = new HashSet<string> {
+            "config-new","config-read","config-error","config-write-error","resume-on","resume-off",
+            "enabled","disabled","selection-present","selection-empty","resume-start","resume-missing",
+            "resume-error","match-Aurora","match-Linked","match-Steam","match-saved","file-error",
+            "video-ready","image-ready","playing","playing-muted","autoplay-muted","paused",
+            "play-blocked","play-policy","play-error","decode-1","decode-2","decode-3","decode-4",
+            "wall-reattached","audio-adjusted"
+        };
+        bool soundBlocked;
+        void Record(string code) {
+            if (socket == null || !Events.Contains(code)) return;
+            Diagnostics.Write(code);
+            switch (code) {
+                case "resume-start": Status = "正在匹配上次壁纸…"; break;
+                case "resume-off": Status = "已关闭启动恢复。"; break;
+                case "disabled": Status = "背景已关闭。"; break;
+                case "selection-empty": Status = "还没有保存过壁纸。"; break;
+                case "resume-missing": Status = "上次壁纸缺失，请检查原文件或本机副本。"; break;
+                case "resume-error": case "file-error": Status = "读取壁纸失败，请检查文件和媒体库。"; break;
+                case "config-error": case "config-write-error": Status = "读写偏好失败，请检查本机存储。"; break;
+                case "play-blocked": case "play-error": Status = "播放未启动，请打开播放器查看。"; break;
+                case "decode-1": case "decode-2": case "decode-3": case "decode-4":
+                    Status = "解码失败，请检查媒体格式和文件状态。"; break;
+                case "autoplay-muted": soundBlocked = true; break;
+                case "playing-muted": Status = soundBlocked ? "系统限制有声自动播放，已静音播放。" : "视频正在静音播放。"; break;
+                case "audio-adjusted": case "playing": soundBlocked = false; Status = "视频正在播放。"; break;
+                case "paused": Status = "视频已暂停。"; break;
+                case "image-ready": Status = "图片壁纸已显示。"; break;
+            }
+        }
+
+        readonly Func<bool> windowHidden;
+        internal MediaBridge(ClientWebSocket socket, MediaSource library, Func<bool> windowHidden = null) {
+            this.socket = socket;
+            this.library = library;
+            this.windowHidden = windowHidden;
+        }
+        public void Dispose() { if (socket != null) socket.Dispose(); }
+
+        protected virtual async Task<string> Exchange(string request, CancellationToken cancel) {
+            await socket.SendAsync(new ArraySegment<byte>(Encoding.UTF8.GetBytes(request)), WebSocketMessageType.Text, true, cancel);
+            using (var response = new MemoryStream()) {
+                while (true) {
+                    var part = await socket.ReceiveAsync(new ArraySegment<byte>(buffer), cancel);
+                    if (part.MessageType != WebSocketMessageType.Text || response.Length + part.Count > 262144)
+                        throw new IOException("主窗口连接已中断。");
+                    response.Write(buffer, 0, part.Count);
+                    if (!part.EndOfMessage) continue;
+                    var message = Encoding.UTF8.GetString(response.ToArray());
+                    if (json.Deserialize<Dictionary<string,object>>(message).ContainsKey("id")) return message;
+                    response.SetLength(0);
+                }
+            }
+        }
+
+        async Task<Dictionary<string,object>> Call(string method, object parameters, CancellationToken cancel) {
+            var request = json.Serialize(new { id = ++serial, method = method, @params = parameters });
+            using (var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancel)) {
+                timeout.CancelAfter(12000);
+                var response = await Exchange(request, timeout.Token);
+                var reply = json.Deserialize<Dictionary<string,object>>(response);
+                if (!Equals(reply["id"], serial) || !reply.ContainsKey("result")) throw new IOException("主窗口请求失败。");
+                return (Dictionary<string,object>)reply["result"];
+            }
+        }
+
+        async Task<Dictionary<string,object>> Evaluate(string body, bool byValue, CancellationToken token) {
+            var result = await Call("Runtime.evaluate", new {
+                expression = "(()=>{if(!(" + Guard + "))return null;\n" + body + "\n})()",
+                returnByValue = byValue, awaitPromise = true, silent = true
+            }, token);
+            if (result.ContainsKey("exceptionDetails")) throw new IOException("主窗口正在更新。");
+            return (Dictionary<string,object>)result["result"];
+        }
+
+        internal async Task Install(bool remove, string source, CancellationToken token) {
+            string body = remove ? Instance + "?.destroy();return !" + Instance + ";" :
+                source + "\nreturn Aurora.install('desktop');";
+            object ok;
+            if (!(await Evaluate(body, true, token)).TryGetValue("value", out ok) || !Equals(ok, true))
+                throw new IOException("等待主窗口就绪。");
+        }
+
+        sealed class Job {
+            public string kind { get; set; }
+            public int seq { get; set; }
+            public string[] ids { get; set; }
+            public string[] events { get; set; }
+        }
+
+        async Task<object> Files(Job job, CancellationToken token) {
+            bool poster = job.kind == "posters";
+            if ((!poster && job.kind != "media") || job.ids == null || job.ids.Length < 1 ||
+                job.ids.Length > (poster ? 12 : 1)) return null;
+            var ids = new List<string>();
+            var paths = new List<string>();
+            foreach (string id in job.ids.Distinct()) {
+                var path = library.Resolve(id, poster);
+                if (path == null) continue;
+                ids.Add(id);
+                paths.Add(path);
+            }
+            if (paths.Count == 0) return ids;
+            // One transient, detached file input per page. Neither paths nor file contents
+            // are serialized into the UI, and Chromium can seek the original video.
+            var input = await Evaluate("return " + Service + "?.input(" + job.seq + ");", false, token);
+            object handle;
+            if (!input.TryGetValue("objectId", out handle)) return null; // already cancelled
+            if (!Equals(input["className"], "HTMLInputElement") || !Equals(input["subtype"], "node"))
+                throw new IOException("无效的媒体接收控件。");
+            await Call("DOM.setFileInputFiles", new { objectId = handle, files = paths }, token);
+            await Call("Runtime.releaseObject", new { objectId = handle }, token);
+            return ids;
+        }
+
+        internal async Task Pump(CancellationToken token) {
+            while (true) {
+                token.ThrowIfCancellationRequested();
+                string visibility = windowHidden == null ? "" : "b?.setHidden(" + (windowHidden() ? "true" : "false") + ");";
+                var result = await Evaluate("const b=" + Service + ";" + visibility +
+                    "return b?.next()?.then(job=>job && ({...job,events:b.takeEvents()}));", true, token);
+                object value;
+                if (!result.TryGetValue("value", out value) || value == null) return;
+                var job = json.ConvertToType<Job>(value);
+                if (job.events != null) foreach (var code in job.events.Take(24)) Record(code);
+                if (job.kind == "idle") continue;
+                if (job.seq <= 0) throw new IOException("无效的媒体请求。");
+                object data;
+                if (job.kind == "catalog") {
+                    if (socket != null) Diagnostics.Write("catalog-open");
+                    data = library.Scan();
+                }
+                else if (job.kind=="resume" && job.ids!=null && job.ids.Length==1 && job.ids[0]!=null) data=library.Scan(job.ids[0]);
+                else if (job.kind=="link") data=library.Link(null, token);
+                else if (job.kind=="unlink" && job.ids!=null && job.ids.Length==1 && job.ids[0]!=null) data=library.Link(job.ids[0], token);
+                else data = await Files(job, token);
+                await Evaluate("return " + Service + "?.finish(" + job.seq + "," + json.Serialize(data) + ");", true, token);
+            }
+        }
+    }
+}

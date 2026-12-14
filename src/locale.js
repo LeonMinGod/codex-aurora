@@ -1,0 +1,68 @@
+// Only Aurora's own controls participate. Leave filenames, user input and the host untouched.
+const names={
+  '极光炫影':'Aurora','壁纸库':'Library','网页背景':'Web','设置与热键':'Settings & keys','返回会话':'Back to chat',
+  '背景':'Wallpaper','关联文件':'Link files','导入本地文件':'Import files','同步':'Sync','播放与外观':'Playback & appearance',
+  '媒体库':'All media','我的收藏':'Favorites','最近播放':'Recent','全部类型':'All types','我的导入':'Imports','本地关联':'Linked',
+  '搜索壁纸':'Search wallpapers','播放这组':'Play group','轮播这组':'Rotate group','删除列表':'Delete','重命名':'Rename','保存当前列表':'Update list',
+  '正在使用':'Now playing','点击左侧封面应用壁纸':'Select a wallpaper','视频':'Video','图片':'Image','预览':'Preview','开启视频声音':'Unmute','关闭视频声音':'Mute',
+  '画面布局':'Layout','遮光':'Dim','模糊':'Blur','对齐':'Position','自动':'Auto','铺满':'Cover','完整显示':'Contain','同步双屏':'Diptych','同步三屏':'Triptych','柔光侧翼':'Blurred sides','横向平铺':'Tile across',
+  '视频流畅模式':'Smooth video','毛玻璃':'Glass','随机轮播':'Shuffle','失焦暂停':'Pause on blur','最小化时暂停':'Pause when minimized',
+  '遵循减少动态':'Reduce motion','多屏只播放一屏':'One active panel','启动恢复上次壁纸':'Resume on startup','智能转换播放器链接':'Smart embeds',
+  '快捷键':'Keyboard shortcuts','实时背景':'Live wallpaper','暂停或继续':'Play / pause','切换静音':'Mute','下一张':'Next','上一张':'Previous','背景开关':'Wallpaper',
+  '固定播放器':'Pin player','透视预览':'Peek','网页与壁纸切换':'Web mode','网页交互':'Interact','快退 10 秒':'Back 10 s','快进 10 秒':'Skip 10 s',
+  '恢复默认快捷键':'Reset shortcuts','点按键框后输入组合键，按退格键解绑。':'Click a shortcut and press a key combination. Backspace clears it.',
+  '快捷键已保存。':'Shortcut saved.','手动切换':'Manual','已静音':'Muted','播放':'Play','暂停':'Pause','视频已暂停':'Video paused','保存为播放列表':'Save as playlist',
+  '播放列表名称':'Playlist name','退出预览 · Esc':'Exit preview · Esc','随机':'Shuffle','打开':'Open','外部打开 ↗':'Open externally ↗',
+  '设为网页背景':'Set as wallpaper','全屏交互':'Interact','返回本地壁纸':'Back to files','返回会话 · Esc':'Back to chat · Esc','清空':'Clear',
+  '网页仅在你打开链接后加载。支持媒体直链和允许嵌入的播放器。':'Open a media URL or a supported video player.',
+  '当前 Codex 不允许此地址内嵌。请点「外部打开」，或使用视频直链。':'This site cannot be embedded. Open it externally or use a direct media URL.',
+  'HTTPS 视频、图片直链或 YouTube / Vimeo 链接':'HTTPS video, image, YouTube or Vimeo link',
+  '正在读取本机媒体库…':'Reading library…','选择本地视频或图片，也可以把文件拖进这里。':'Choose local videos or images, or drag them here.',
+  '未绑定':'Unassigned','封面不可用':'No cover','封面加载失败':'Preview failed','未选择壁纸':'No wallpaper selected',
+  '添加本地媒体':'Import local media','关联本地文件':'Link files','播放上一项':'Previous','播放下一项':'Next','暂停视频':'Pause video',
+  '继续视频':'Resume video','上一页':'Previous page','下一页':'Next page','加入播放队列':'Add to queue','查看实际背景':'Preview wallpaper'
+};
+function translation(s){
+  if (Object.hasOwn(names,s)) return names[s];
+  return s.replace(/^队列\s*·/,'Queue ·').replace(/^书签 ·/,'Bookmarks ·').replace(/^最近访问 ·/,'History ·')
+    .replace(/^(\d+) 项$/,'$1 items').replace(/^(\d+) 个播放列表$/,'$1 playlists')
+    .replace(/^(\d+) 分钟$/,'$1 min').replace(/^(\d+) 小时$/,'$1 h').replace(/^(\d+) 秒$/,'$1 s')
+    .replace(/^源文件缺失 (\d+) 项 · 已跳过 (\d+) 个不支持的项目$/,'Missing $1 · Skipped $2')
+    .replace('最近掉帧','dropped').replace('极光炫影 ·','Aurora ·');
+}
+export function languages(roots,toggle,signal){
+  const originals=new WeakMap();
+  let en=false;
+  function process(node){
+    if(node.nodeType===3){
+      if(node.parentElement?.closest('.ca-name,.ca-playing,.codex-aurora-track,.codex-aurora-hud b,optgroup,.ca-web-links button'))return;
+      const previous=originals.get(node);
+      const old=previous?.value===node.data ? previous.raw : node.data;
+      const value=en?translation(old):old;
+      if(node.data!==value){ originals.set(node,{raw:old,value});node.data=value; }
+    }else if(node.nodeType===1){
+      for(const attr of ['placeholder','title','aria-label']){
+        const a=node.getAttributeNode(attr);
+        if(!a || node.closest('.codex-aurora-track,.ca-apply'))continue;
+        const prev=originals.get(a);
+        const raw=prev?.value===a.value?prev.raw:a.value;
+        const value=en?translation(raw):raw;
+        if(a.value!==value){originals.set(a,{raw,value});a.value=value;}
+      }
+      for(const child of node.childNodes)process(child);
+    }
+  }
+  const changes=new MutationObserver(records=>{
+    for(const r of records)for(const n of r.addedNodes)process(n);
+  });
+  toggle.onclick=()=>{
+    en=!en;
+    changes.disconnect();
+    toggle.textContent=en?'简体中文':'English';
+    for(const root of roots){
+      process(root);
+      if(en)changes.observe(root,{subtree:true,childList:true});
+    }
+  };
+  signal.addEventListener('abort',()=>changes.disconnect(),{once:true});
+}

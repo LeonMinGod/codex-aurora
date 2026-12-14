@@ -1,0 +1,346 @@
+import { coverCrop } from './model.js';
+
+// Desktop rows carry stable media IDs. Only offline test fixtures use inline artwork.
+export function resources(raw, bridge) {
+  const index = new Map();
+  const valid = url => typeof url === 'string' && url.startsWith('data:image/png;base64,');
+  for (const row of raw?.rows || []) {
+    if ((!bridge && !valid(row.stream)) || !['video','image'].includes(row.kind) || !/^lib-[a-f0-9]{32}$/i.test(row.id)) continue;
+    index.set(row.id, {
+      id:row.id, kind:row.kind, stream:bridge ? true : row.stream, poster:bridge ? !!row.poster : valid(row.poster) ? row.poster : '',
+      open:bridge ? signal=>bridge.file(row.id,signal) : null,
+      file:{name:String(row.name), size:row.size}, source:row.source
+    });
+  }
+  const items = [...index.values()].sort((a,b) => Number(b.id===raw.current)-Number(a.id===raw.current));
+  const groups = (raw?.groups || []).map(group => ({
+    title:String(group.name), items:group.ids.map(id=>index.get(id)).filter(Boolean)
+  }));
+  return { items, index, groups, bridge };
+}
+
+export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
+  const root = el('div','ca-library');
+  const tabs = el('div','ca-tabs');
+  const filters = [
+    ['all','grid','媒体库'], ['liked','heart','我的收藏'], ['recent','clock','最近播放']
+  ];
+  let section = 'all';
+  let pinned = new Set(shelf.favorites);
+  const tabButtons = filters.map(([key,glyph,text]) => {
+    const tab = button(glyph,text,() => {
+      section = key;
+      pinned=new Set(shelf.favorites);
+      group.value = 'all';
+      find.value = '';
+      refresh();
+    },text);
+    tab.append(el('span'));
+    tabs.append(tab);
+    return tab;
+  });
+  const custom = el('optgroup');
+  custom.label = '我的播放列表';
+  const bar = el('div','ca-tools');
+  const find = el('input','ca-search');
+  find.type = 'search';
+  find.placeholder = '搜索壁纸';
+  find.setAttribute('aria-label','搜索壁纸');
+  const options = {all:'全部类型',steam:'Steam',video:'视频',image:'图片',local:'我的导入',linked:'本地关联'};
+  const group = select('筛选壁纸或播放列表',options,() => {
+    if (group.value.startsWith('list-') || group.value.startsWith('mine-')) {
+      section = 'all';
+      find.value = '';
+    }
+    refresh();
+  });
+  group.append(custom);
+  function groups() {
+    group.querySelector('[data-agy]')?.remove();
+    if (!catalog.groups.length) return;
+    const external = el('optgroup');
+    external.dataset.agy='';
+    external.label = 'AGY 播放列表';
+    catalog.groups.forEach((g,i) => external.append(new Option(g.title + ' · ' + g.items.length, 'list-'+i)));
+    group.append(external);
+  }
+  const play = button('play','播放当前分组',()=>actions.playGroup(rows),'播放这组');
+  bar.append(group,find,play);
+  const rotate=button('refresh','定时轮播此列表',()=>{
+    if(rows.length<2)return;
+    actions.playGroup(rows);
+    actions.startRotation();
+  },'轮播这组');
+  bar.append(rotate);
+  const meta = el('div','ca-meta');
+  const counter = el('span');
+  const stat = el('span','ca-library-summary');
+  const remove = button('trash','删除自建播放列表',() => {
+    if (remove.dataset.armed === 'yes') actions.deleteGroup(group.value.slice(5));
+    else {
+      remove.dataset.armed = 'yes';
+      remove.textContent = '确认删除列表';
+    }
+  },'删除列表');
+  remove.addEventListener('blur', disarm);
+  function disarm() {
+    remove.dataset.armed = 'no';
+    remove.replaceChildren(icon('trash'),'删除列表');
+  }
+  const star=button('heart','置顶播放列表',()=>actions.manageGroup(group.value.slice(5),'','star'));
+  const rename=button('save','重命名播放列表',()=>{
+    renameBox.hidden=false;renameBox.value=group.value.slice(5);renameBox.focus();renameBox.select();
+  },'重命名');
+  const replace=button('save','用队列更新当前列表',()=>actions.manageGroup(group.value.slice(5),'','replace'),'保存当前列表');
+  const renameBox=el('input','ca-rename');
+  renameBox.maxLength=40;renameBox.hidden=true;renameBox.setAttribute('aria-label','修改列表名称');
+  renameBox.onkeydown=e=>{
+    if(e.key==='Enter'&&!e.isComposing&&actions.manageGroup(group.value.slice(5),renameBox.value,'rename')){
+      group.value='mine-'+renameBox.value.trim();renameBox.hidden=true;refresh();
+    }
+  };
+  renameBox.onblur=()=>renameBox.hidden=true;
+  meta.append(counter,stat,star,replace,rename,renameBox,remove);
+  const grid = el('div','ca-grid');
+  const pagination = el('div','ca-pager');
+  const prev = button('prev','上一页',()=>{ page--; paint(); });
+  const pageText = el('span');
+  const next = button('next','下一页',()=>{ page++; paint(); });
+  pagination.append(prev,pageText,next);
+  root.append(tabs,bar,meta,grid,pagination);
+  const busy=el('div','ca-empty','正在读取本机媒体库…');
+  busy.setAttribute('role','status');
+  busy.hidden=true;
+  root.append(busy);
+  const batch = 12;
+  const samples = new Map();
+  let local=[], selected, rows=[], page=0, open=false, urls=[], queued=[], displayed=[], posterLoad;
+  function clear() {
+    posterLoad?.abort();
+    posterLoad=null;
+    grid.replaceChildren();
+    displayed=[];
+    for (const url of urls) URL.revokeObjectURL(url);
+    urls = [];
+  }
+  function thumbnail(tile,src) {
+    const img=el('img');
+    img.alt='';
+    img.decoding='async';
+    img.referrerPolicy='no-referrer';
+    img.addEventListener('error',()=>{
+      img.remove();
+      tile.dataset.missing='封面不可用';
+    },{once:true});
+    if (src instanceof File) {
+      src=URL.createObjectURL(src);
+      urls.push(src);
+    }
+    img.src=src;
+    tile.querySelector('.ca-kind').before(img);
+  }
+  async function loadPosters(tiles) {
+    if (!tiles.size) return;
+    const controller=posterLoad=new AbortController();
+    try {
+      const files=await catalog.bridge.posters([...tiles.keys()],controller.signal);
+      if (controller.signal.aborted || !open) return;
+      for(const [id,tile] of tiles) {
+        if (files.has(id)) thumbnail(tile,files.get(id));
+        else tile.dataset.missing='封面不可用';
+      }
+    } catch {
+      if (!controller.signal.aborted) {
+        for (const tile of tiles.values()) tile.dataset.missing='封面加载失败';
+      }
+    }
+  }
+  // A linked video may have no poster at all. Decode one frame at a time, only
+  // while its page is visible. Regular AGY and Steam covers remain file-backed.
+  async function missingPreviews(visible,controller){
+    const signal=controller.signal;
+    for(const item of visible){
+      if(signal.aborted)return;
+      if(!item.open || item.poster || item.kind!=='video' || samples.has(item))continue;
+      const probe=document.createElement('video');
+      probe.muted=true;
+      let url;
+      try{
+        const file=await item.open(signal);
+        if(signal.aborted)return;
+        await new Promise((resolve,reject)=>{
+          const end=err=>{
+            signal.removeEventListener('abort',cancel);
+            clearTimeout(timer);
+            probe.onloadeddata=probe.onerror=null;
+            err?reject(err):resolve();
+          };
+          const cancel=()=>end(new Error('cancelled'));
+          const timer=setTimeout(cancel,6000);
+          signal.addEventListener('abort',cancel,{once:true});
+          probe.onloadeddata=()=>end();
+          probe.onerror=cancel;
+          probe.src=url=URL.createObjectURL(file);
+        });
+        if(!signal.aborted)sample(item,probe);
+      }catch{
+        const tile=grid.children[displayed.indexOf(item)]?.querySelector('.ca-tile');
+        if(!signal.aborted && tile)tile.dataset.missing='封面不可用';
+      }finally{
+        probe.removeAttribute('src');probe.load();
+        if(url)URL.revokeObjectURL(url);
+      }
+    }
+  }
+  function paint() {
+    if (!open) return;
+    const pages = Math.max(1, Math.ceil(rows.length / batch));
+    page = Math.min(pages-1, Math.max(0,page));
+    pageText.textContent = (page+1) + ' / ' + pages;
+    pagination.hidden = pages===1;
+    prev.disabled = !page;
+    next.disabled = page===pages-1;
+    counter.textContent = rows.length + ' 项';
+    stat.textContent = (catalog.groups.length + shelf.groups.size) + ' 个播放列表';
+    star.hidden=replace.hidden=rename.hidden=remove.hidden=!group.value.startsWith('mine-');
+    star.setAttribute('aria-pressed',String(shelf.starred.has(group.value.slice(5))));
+    play.disabled = !rows.length;
+    rotate.hidden=!(group.value.startsWith('mine-')||group.value.startsWith('list-'));
+    rotate.disabled=rows.length<2;
+    if (!rows.length) {
+      clear();
+      const tip = find.value || group.value !== 'all' ? '没有匹配的壁纸，请更换筛选条件。' :
+        section === 'liked' ? '点击封面上的爱心，把喜欢的壁纸放在这里。' :
+        section === 'recent' ? '使用过的壁纸会显示在这里。' :
+        '选择本地视频或图片，也可以把文件拖进这里。';
+      grid.append(el('div','ca-empty',tip));
+      return;
+    }
+    const visible = rows.slice(page*batch, (page+1)*batch);
+    if (visible.length === displayed.length && visible.every((item,i) => item === displayed[i])) {
+      syncCards();
+      return;
+    }
+    clear();
+    displayed = visible;
+    const tiles = new Map();
+    for (const item of visible) {
+      const card = el('div','ca-card');
+      card.dataset.id = item.id;
+      const apply = el('button','ca-apply');
+      apply.type = 'button';
+      apply.title = item.file.name;
+      apply.setAttribute('aria-label','应用壁纸 ' + item.file.name);
+      apply.setAttribute('aria-pressed',String(item===selected));
+      apply.addEventListener('click',()=>actions.apply(item));
+      const tile = el('span','ca-tile');
+      tile.append(icon(item.kind==='video'?'play':'photo'));
+      tile.append(el('span','ca-kind',item.kind==='video' ? '视频' : '图片'));
+      if (item.open && item.poster) tiles.set(item.id,tile);
+      else if (typeof item.poster==='string' && item.poster) thumbnail(tile,item.poster);
+      else if (!item.stream && item.kind==='image' && item.file.size < 16*1024*1024) thumbnail(tile,item.file);
+      else if (samples.has(item)) tile.querySelector('.ca-kind').before(samples.get(item));
+      apply.append(tile,el('span','ca-name',item.file.name));
+      const plus=button('add','加入播放队列',()=>actions.enqueue(item));
+      plus.classList.add('ca-enqueue');
+      const heart=button('heart','收藏壁纸',()=>actions.favorite(item));
+      heart.classList.add('ca-favorite');
+      card.append(apply,plus,heart);
+      if (!item.stream || item.source==='Linked') {
+        const forget=button('trash',item.stream?'取消文件关联':'移除导入项及已保存的副本',()=>{
+          if (forget.dataset.armed === 'yes') item.stream ? actions.unlink(item) : actions.forget(item);
+          else {
+            forget.dataset.armed = 'yes';
+            forget.textContent = '确认移除';
+          }
+        });
+        forget.classList.add('ca-forget');
+        forget.addEventListener('blur',()=>{
+          forget.dataset.armed='no';
+          forget.replaceChildren(icon('trash'));
+        });
+        card.append(forget);
+      }
+      grid.append(card);
+    }
+    void loadPosters(tiles);
+    if(visible.some(i=>i.open&&!i.poster&&i.kind==='video'))void missingPreviews(visible,posterLoad??=new AbortController());
+    syncCards();
+  }
+  function syncCards() {
+    const ids = new Set(queued.map(i=>i.id));
+    for (const card of grid.children) {
+      const id=card.dataset.id;
+      card.querySelector('.ca-apply').setAttribute('aria-pressed',String(id===selected?.id));
+      card.querySelector('.ca-enqueue').disabled=ids.has(id);
+      const heart=card.querySelector('.ca-favorite');
+      const liked=shelf.favorites.has(id);
+      heart.title=liked?'取消收藏':'收藏壁纸';
+      heart.setAttribute('aria-pressed',String(liked));
+      heart.setAttribute('aria-label',heart.title+' '+card.querySelector('.ca-name').textContent);
+    }
+  }
+  function refresh(reset = true) {
+    disarm();
+    const filter = group.value;
+    let pool = local.concat(catalog.items);
+    const index = new Map(pool.map(i=>[i.id,i]));
+    const resolve = ids => Array.from(ids, id => index.get(id)).filter(Boolean);
+    const liked = resolve(shelf.favorites).reverse(), recent = resolve(shelf.recent);
+    const sets = [pool, liked, recent];
+    tabButtons.forEach((tab,i) => {
+      tab.setAttribute('aria-pressed',String(section === filters[i][0]));
+      tab.querySelector('span').textContent=sets[i].length;
+    });
+    if(section==='all')pool.sort((a,b)=>Number(pinned.has(b.id))-Number(pinned.has(a.id)));
+    if(section==='liked') pool=liked;
+    if(section==='recent') pool=recent;
+    if(filter==='local') pool=pool.filter(x=>!x.stream);
+    if(filter.startsWith('list-')) pool=catalog.groups[Number(filter.slice(5))]?.items || [];
+    if(filter.startsWith('mine-')) pool=resolve(shelf.groups.get(filter.slice(5)) || []);
+    if(filter==='linked') pool=pool.filter(x=>x.source==='Linked');
+    if(filter==='steam') pool=pool.filter(x=>x.source==='Steam');
+    if(['video','image'].includes(filter)) pool=pool.filter(x=>x.kind===filter);
+    const term=find.value.trim().toLocaleLowerCase();
+    rows=pool.filter(x=>x.file.name.toLocaleLowerCase().includes(term));
+    if (reset) page=0;
+    paint();
+  }
+  find.addEventListener('input',refresh);
+  function sample(item, video) {
+      if (samples.has(item) || !video.videoWidth) return;
+      const thumb=el('canvas','ca-thumbnail');
+      thumb.width=320;
+      thumb.height=195;
+      const ctx=thumb.getContext('2d');
+      if (!ctx) return;
+      const crop=coverCrop(video.videoWidth,video.videoHeight,thumb.width,thumb.height);
+      ctx.drawImage(video,...crop,0,0,thumb.width,thumb.height);
+      if (samples.size >= 32) samples.delete(samples.keys().next().value);
+      samples.set(item,thumb);
+      const i=displayed.indexOf(item);
+      if (i !== -1) grid.children[i].querySelector('.ca-kind').before(thumb);
+  }
+  return {
+    root, groups,
+    loading(on) {
+      busy.hidden=!on;
+      grid.hidden=on;
+      root.setAttribute('aria-busy',String(on));
+    },
+    sample,
+    visible(value) { open=value; if (open) paint(); else { disarm(); clear(); } },
+    update(imported, queue, current) {
+      local=[...imported]; queued=queue; selected=current;
+      for (const item of samples.keys()) if (!local.includes(item) && !catalog.index.has(item.id)) samples.delete(item);
+      const chosen=group.value;
+      custom.hidden = !shelf.groups.size;
+      custom.replaceChildren(...[...shelf.groups].sort(([a],[b])=>Number(shelf.starred.has(b))-Number(shelf.starred.has(a)))
+        .map(([name,ids])=>new Option((shelf.starred.has(name)?'★ ':'')+name+' · '+ids.length,'mine-'+name)));
+      if(chosen.startsWith('mine-')) {
+        group.value = shelf.groups.has(chosen.slice(5)) ? chosen : 'all';
+      }
+      refresh(false);
+    }
+  };
+}

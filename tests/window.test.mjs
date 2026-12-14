@@ -1,0 +1,692 @@
+import assert from 'node:assert/strict';
+import { before, after, test } from 'node:test';
+import { chromium } from 'playwright-core';
+import { existsSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { resolve } from 'node:path';
+
+const preview = pathToFileURL(resolve('dist/preview.html')).href;
+const executablePath = [
+  process.env.CHROME_PATH, chromium.executablePath(),
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe'
+].find(p => p && existsSync(p));
+let browser, clip;
+const gif = { name: 'test.gif', mimeType: 'image/gif',
+  buffer: Buffer.from('R0lGODlhAQABAIAAAOaSsgAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==','base64') };
+
+before(async () => {
+  browser = await chromium.launch({ headless: true, executablePath });
+  const p = await browser.newPage();
+  const base64 = await p.evaluate(async () => {
+    const canvas = document.createElement('canvas');
+    canvas.width = 270;
+    canvas.height = 480;
+    const ctx = canvas.getContext('2d');
+    const stream = canvas.captureStream(25);
+    const ac=new AudioContext(), dest=ac.createMediaStreamDestination();
+    const wave=ac.createOscillator();
+    wave.connect(dest);
+    wave.start();
+    stream.addTrack(dest.stream.getAudioTracks()[0]);
+    const recorder = new MediaRecorder(stream, {mimeType:'video/webm;codecs=vp8,opus'});
+    const chunks = [];
+    recorder.ondataavailable = e => chunks.push(e.data);
+    const stopped = new Promise(resolve => recorder.onstop = resolve);
+    recorder.start();
+    for (let i = 0; i < 25; i++) {
+      const gradient = ctx.createLinearGradient(0, 35, 210, 465);
+      gradient.addColorStop(0,'#2c1840');
+      gradient.addColorStop(.55,'#ec769a');
+      gradient.addColorStop(1,'#63274e');
+      ctx.fillStyle = gradient;
+      ctx.fillRect(0, 0, 270, 480);
+      ctx.fillStyle = '#ffd8eb';
+      ctx.beginPath();
+      ctx.arc(140,165 + Math.sin(i / 4) * 40,46,0,Math.PI * 2);
+      ctx.fill();
+      await new Promise(resolve => setTimeout(resolve, 40));
+    }
+    recorder.stop();
+    await stopped;
+    wave.stop();await ac.close();
+    stream.getTracks().forEach(track => track.stop());
+    const reader = new FileReader();
+    const done = new Promise(resolve => reader.onload = () => resolve(reader.result));
+    reader.readAsDataURL(new Blob(chunks));
+    return (await done).split(',')[1];
+  });
+  clip = { name:'桃色轨道.webm', mimeType:'video/webm', buffer:Buffer.from(base64,'base64') };
+  await p.close();
+});
+after(async () => browser?.close());
+
+test('bottom right shortcut replaces chat in place without a dialog, survives sidebar replacement and preserves drafts', async t=>{
+  const p=await browser.newPage({viewport:{width:1320,height:840}});
+  t.after(()=>p.close());
+  p.setDefaultTimeout(5000);
+  await p.goto(preview);
+  assert.equal(await p.locator('dialog,.codex-aurora-panel[open]').count(),0);
+  const draft=p.locator('textarea');
+  await draft.fill('保留草稿');
+  const entry=p.locator('body > .codex-aurora-launch');
+  const rect=await entry.boundingBox();
+  assert.equal(Math.round(1320 - rect.x - rect.width),32);
+  assert.equal(Math.round(840 - rect.y - rect.height),52);
+  assert.ok(await entry.locator('img').evaluate(el=>el.complete && el.naturalWidth > 0));
+  await p.screenshot({path:'dist/shortcut.png'});
+  await p.setViewportSize({width:720,height:760});
+  await p.waitForFunction(()=>document.querySelector('.codex-aurora-launch').getBoundingClientRect().bottom <
+    document.querySelector('textarea').getBoundingClientRect().top);
+  await p.setViewportSize({width:1320,height:840});
+  await entry.click();
+  assert.equal(await p.locator('main > .codex-aurora-panel[open]').count(),1);
+  assert.equal(await p.locator('dialog').count(),0);
+  assert.equal(await draft.isVisible(),false);
+  await p.locator('#scheme').click();
+  assert.ok(await draft.isVisible());
+  assert.equal(await draft.inputValue(),'保留草稿');
+  await p.evaluate(()=>{
+    const old=document.querySelector('aside');
+    const next=document.createElement('aside');
+    next.className=old.className;
+    old.replaceWith(next);
+  });
+  await entry.click();
+  assert.equal(await entry.count(),1);
+  await p.keyboard.press('Escape');
+  assert.equal(await draft.inputValue(),'保留草稿');
+  await entry.click();
+  await p.evaluate(()=>Aurora.uninstall());
+  assert.equal(await p.locator('[data-codex-aurora-view],.codex-aurora-panel,.codex-aurora-launch').count(),0);
+  assert.ok(await draft.isVisible());
+});
+
+test('reconnecting leaves Codex idle, repairs a lost button, and only a user action reads media',async t=>{
+  const p=await browser.newPage();
+  t.after(()=>p.close());
+  p.setDefaultTimeout(4500);
+  await p.goto(preview);
+  await p.evaluate(()=>{
+    Aurora.uninstall();
+    document.querySelector('aside').remove();
+    const bar=document.createElement('header');
+    bar.setAttribute('data-app-shell-titlebar','');
+    bar.style.cssText='position:fixed;inset:0 0 auto;height:78px';
+    document.body.prepend(bar);
+    Aurora.install('desktop');
+    document.querySelector('.codex-aurora-launch').remove();
+    Aurora.install('desktop');
+    window.bridge=window[Symbol.for('codex-aurora.desktop')].bridge;
+  });
+  await p.waitForSelector('body > .codex-aurora-launch');
+  assert.equal(await p.locator('.codex-aurora-launch').count(),1);
+  assert.equal(await p.locator('.ca-card,video,.codex-aurora-panel').count(),0);
+  assert.deepEqual(await p.evaluate(()=>bridge.next()),{kind:'idle'});
+  await p.locator('.codex-aurora-launch').click();
+  assert.ok((await p.locator('.ca-header').boundingBox()).y>=78);
+  const scan=await p.evaluate(()=>bridge.next());
+  assert.equal(scan.kind,'catalog');
+  await p.keyboard.press('Escape');
+  await p.evaluate(seq=>bridge.finish(seq,{rows:[],groups:[]}),scan.seq);
+  assert.equal(await p.locator('.ca-card,video,.codex-aurora-panel[open]').count(),0);
+  await p.keyboard.press('Alt+a');
+  await p.waitForSelector('.codex-aurora-panel[open]');
+  assert.equal(await p.locator('.codex-aurora-launch:visible').count(),0);
+  await p.evaluate(()=>Aurora.uninstall());
+});
+
+test('discard late posters after paging, handle corrupt files and revoke thumbnails on return',async t=>{
+  const p=await browser.newPage();
+  t.after(()=>p.close());
+  p.setDefaultTimeout(4000);
+  await p.goto(preview);
+  await p.evaluate(()=>{
+    Aurora.uninstall();
+    Aurora.install('desktop');
+    window.bridge=window[Symbol.for('codex-aurora.desktop')].bridge;
+    window.live=new Set();
+    const make=URL.createObjectURL, drop=URL.revokeObjectURL;
+    URL.createObjectURL=file=>{const url=make(file);live.add(url);return url;};
+    URL.revokeObjectURL=url=>{live.delete(url);drop(url);};
+  });
+  await p.locator('.codex-aurora-launch').click();
+  await p.evaluate(async()=>{
+    const scan=await bridge.next();
+    const rows=Array.from({length:13},(_,i)=>({
+      id:'lib-'+String(i).padStart(32,'0'),name:'test-'+i,kind:'image',poster:true
+    }));
+    bridge.finish(scan.seq,{rows,groups:[]});
+  });
+  const first=await p.evaluate(()=>bridge.next());
+  assert.equal(first.ids.length,12);
+  await p.getByTitle('下一页',{exact:true}).click();
+  assert.equal(await p.evaluate(seq=>bridge.finish(seq,null),first.seq),false);
+  const n=await p.evaluate(async()=>{
+    const next=await bridge.next();
+    const input=bridge.input(next.seq);
+    const data=new DataTransfer();
+    data.items.add(new File(['broken'],'test.png',{type:'image/png'}));
+    input.files=data.files;
+    bridge.finish(next.seq,next.ids);
+    return next.ids.length;
+  });
+  assert.equal(n,1);
+  await p.waitForSelector('.ca-tile[data-missing]');
+  assert.equal(await p.locator('.ca-tile img,video').count(),0);
+  assert.equal(await p.locator('.ca-name').textContent(),'test-12');
+  await p.keyboard.press('Escape');
+  assert.equal(await p.evaluate(()=>live.size),0);
+});
+
+test('media library page supports groups, thumbnail search, queue and pagination', async t=>{
+  const p=await browser.newPage({viewport:{width:1432,height:940}});
+  t.after(()=>p.close());
+  p.setDefaultTimeout(5500);
+  await p.goto(preview);
+  const colors=['#f7ab96','#93c7c7','#9f8fe6','#f8b4c8','#e8b66b','#b6bde7','#d3a1cf','#81b3d2','#eea579','#98b3b0','#e087ac','#8190ac'];
+  const posters=await p.evaluate(colors=>colors.map((color,i)=>{
+    const canvas=document.createElement('canvas');
+    canvas.width=440;canvas.height=270;
+    const ctx=canvas.getContext('2d');
+    const grad=ctx.createLinearGradient(0,0,0,270);
+    grad.addColorStop(0,color);
+    grad.addColorStop(.65,'#ffe6cb');
+    grad.addColorStop(1,color);
+    ctx.fillStyle=grad;
+    ctx.fillRect(0,0,440,270);
+    ctx.fillStyle='#fff7dd';
+    ctx.beginPath();ctx.arc(68+(i*87)%300,75+(i*13)%55,22+i%3*12,0,Math.PI*2);ctx.fill();
+    for(let level=0;level<4;level++){
+      ctx.fillStyle=['#58345343','#373b6256','#29234891','#1c1839c9'][level];
+      ctx.beginPath();ctx.moveTo(0,270);
+      for(let x=0;x<=440;x+=4) ctx.lineTo(x,143+level*29+Math.sin(x/(45+i*4)+level+i)*36+Math.cos(x/25+i)*8);
+      ctx.lineTo(440,270);ctx.fill();
+    }
+    return canvas.toDataURL().split(',')[1];
+  }),colors);
+  const labels=['日落山谷','海盐与风','紫色黎明','樱花晴空','晚霞','月光群岛','远山薄雾','云端之上','落日余晖','海岸线','粉色黄昏','夜航','星光'];
+  const rows=labels.map((name,i)=>{
+    const id=String(i+1).padStart(32,'0');
+    const src='data:image/png;base64,'+posters[i%12];
+    return {name,id:'lib-'+id,source:'Steam',kind:'image',size:6000,poster:src,stream:src};
+  });
+
+  const groups=[{name:'日落精选',ids:[rows[4].id,rows[0].id]}];
+  await p.evaluate(({rows,groups})=>{Aurora.uninstall();Aurora.install({rows,groups});},{rows,groups});
+  await p.locator('.codex-aurora-launch').click();
+  assert.equal(await p.locator('.ca-card').count(),12);
+  await p.getByTitle('下一页',{exact:true}).click();
+  assert.equal(await p.locator('.ca-card').count(),1);
+  const search=p.getByLabel('搜索壁纸');
+  await search.fill('山谷');
+  assert.equal(await p.locator('.ca-card').count(),1);
+  await search.fill('');
+  const filter=p.getByLabel('筛选壁纸或播放列表');
+  await filter.selectOption('list-0');
+  await p.getByTitle('播放当前分组').click();
+  assert.equal(await p.locator('.codex-aurora-track').count(),2);
+  await filter.selectOption('all');
+  await p.getByRole('button',{name:'应用壁纸 樱花晴空'}).click();
+  await p.waitForSelector('.codex-aurora-wall img');
+  await p.getByRole('button',{name:'收藏壁纸 樱花晴空'}).click();
+  await p.getByRole('button',{name:'收藏壁纸 远山薄雾'}).click();
+  await p.getByRole('button',{name:'我的收藏'}).click();
+  assert.equal(await p.locator('.ca-card').count(),2);
+  await p.getByRole('button',{name:'最近播放'}).click();
+  assert.deepEqual(await p.locator('.ca-name').allTextContents(),['樱花晴空','晚霞']);
+  await p.getByRole('button',{name:'媒体库',exact:true}).click();
+  await p.getByTitle('上移一位').last().click();
+  const queueNames=()=>p.locator('.codex-aurora-track .codex-aurora-grow').allTextContents();
+  assert.deepEqual(await queueNames(),['晚霞','樱花晴空','日落山谷']);
+  await p.getByTitle('保存队列为播放列表').click();
+  await p.getByLabel('播放列表名称').fill('下班之后');
+  await p.getByLabel('播放列表名称').press('Enter');
+  assert.equal(await p.locator('.ca-preview canvas').count(),1);
+  assert.notEqual(await p.locator('aside').evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(0, 0, 0, 0)');
+  await p.mouse.move(0,0);
+  await p.evaluate(()=>Promise.all([...document.querySelectorAll('.ca-tile img')].map(i=>i.decode())));
+  await p.screenshot({path:'dist/workspace.png'});
+  await p.getByTitle('查看实际背景').click();
+  assert.equal(await p.locator('[data-codex-aurora-view]').count(),0);
+  await p.keyboard.press('Escape');
+  assert.equal(await p.locator('[data-codex-aurora-view]').count(),1);
+  assert.equal(await p.locator('.ca-card').count(),12);
+  await p.getByRole('button',{name:'返回会话'}).click();
+  assert.equal(await p.locator('.ca-tile').count(),0);
+  assert.equal(await p.locator('.codex-aurora-wall img').count(),1);
+  const data=await p.evaluate(()=>localStorage.getItem('codex-aurora.collections.v1'));
+  assert.ok(!data.includes('http:') && !data.includes('樱花晴空'));
+  await p.evaluate(({rows,groups})=>{
+    Aurora.uninstall();
+    Aurora.install({rows,groups});
+  },{rows:[...rows].reverse(),groups});
+  await p.locator('.codex-aurora-launch').click();
+  await p.waitForSelector('.ca-preview canvas');
+  await p.waitForSelector('.ca-library[aria-busy=false]');
+  assert.deepEqual(await queueNames(),['晚霞','樱花晴空','日落山谷']);
+  assert.equal(await p.locator('.ca-playing').textContent(),'樱花晴空');
+  await p.getByRole('button',{name:'我的收藏'}).click();
+  assert.equal(await p.locator('.ca-card').count(),2);
+  await filter.selectOption('mine-下班之后');
+  assert.deepEqual(await p.locator('.ca-name').allTextContents(),['晚霞','樱花晴空','日落山谷']);
+  await p.getByTitle('置顶播放列表').click();
+  assert.ok((await filter.locator('option:checked').textContent()).startsWith('★'));
+  await p.getByTitle('重命名播放列表').click();
+  await p.getByLabel('修改列表名称').fill('夜景');
+  await p.getByLabel('修改列表名称').press('Enter');
+  assert.equal(await filter.inputValue(),'mine-夜景');
+  await p.getByTitle('下移一位').first().click();
+  await p.getByTitle('用队列更新当前列表').click();
+  assert.deepEqual(await p.locator('.ca-name').allTextContents(),await queueNames());
+  await p.getByTitle('删除自建播放列表').click();
+  await p.getByText('确认删除列表',{exact:true}).click();
+  assert.equal(await filter.inputValue(),'all');
+  assert.equal(await queueNames().then(rows=>rows.length),3);
+});
+
+async function launch(t, options = {}) {
+  const page = await browser.newPage({ viewport: { width: 1280, height: 760 }, ...options });
+  const errors = [];
+  page.setDefaultTimeout(5000);
+  page.on('pageerror', e => errors.push(e.message));
+  page.on('request', request => {
+    if (/^https?:/.test(request.url())) errors.push('Unexpected network request');
+  });
+  t.after(async () => { await page.close(); assert.deepEqual(errors, []); });
+  await page.addInitScript(() => {
+    window.activeURLs = new Set();
+    const make = URL.createObjectURL.bind(URL), revoke = URL.revokeObjectURL.bind(URL);
+    URL.createObjectURL = file => { const url = make(file); activeURLs.add(url); return url; };
+    URL.revokeObjectURL = url => { activeURLs.delete(url); revoke(url); };
+  });
+  await page.goto(preview);
+  await page.locator('.codex-aurora-launch').click();
+  await page.waitForSelector('.codex-aurora-panel[open]');
+  return page;
+}
+
+const add = (page, files) => page.locator('input[type=file]').setInputFiles(files);
+const close = page => page.getByRole('button', {name:'返回会话'}).click();
+
+test('preview keeps one live wallpaper behind the sidebar and releases the monitor on return', async t => {
+  const p = await launch(t);
+  await add(p,[clip]);
+  await p.waitForFunction(()=>document.querySelector('body > .codex-aurora-wall video')?.currentTime > .1);
+  const video = await p.locator('body > .codex-aurora-wall video').elementHandle();
+  assert.equal(await p.locator('.ca-thumbnail').count(),1);
+  assert.ok(await p.evaluate(()=>document.documentElement.hasAttribute('data-codex-aurora')));
+  assert.equal(await p.locator('video').count(),1);
+  await p.getByTitle('暂停视频').click();
+  await p.getByLabel('当前视频进度').evaluate(el=>{
+    el.value=350;
+    el.dispatchEvent(new Event('input'));
+  });
+  await p.waitForFunction(()=>!document.querySelector('video').seeking);
+  const time=await video.evaluate(v=>v.currentTime);
+  assert.ok(time>0);
+  assert.ok(await p.locator('.ca-preview canvas').evaluate(c=>c.width<=540));
+  await close(p);
+  assert.ok(await video.evaluate(v=>document.querySelector('body > .codex-aurora-wall video')===v && v.paused));
+  assert.equal(await video.evaluate(v=>v.currentTime),time);
+  assert.ok(await p.locator('.codex-aurora-stage canvas').evaluate(c=>c.width>540));
+  await p.locator('.codex-aurora-launch').click();
+  assert.ok(await p.evaluate(()=>document.documentElement.hasAttribute('data-codex-aurora')));
+  await p.getByTitle('继续视频').click();
+  await p.waitForFunction(v=>!v.paused && v.currentTime!==0,video);
+  assert.ok(await video.evaluate(v=>v===document.querySelector('body > .codex-aurora-wall video')));
+  assert.equal(await p.evaluate(()=>activeURLs.size),1);
+});
+
+test('removing a track preserves saved media until explicit library removal',async t=>{
+  const p=await launch(t);
+  await add(p,[gif]);
+  await p.getByTitle('保存到本机，下次自动加载').click();
+  await p.waitForSelector('[title="取消本地保存"]');
+  await p.getByTitle('从列表移除').click();
+  assert.equal(await p.locator('.codex-aurora-track').count(),0);
+  await p.reload();
+  await p.locator('.codex-aurora-launch').click();
+  await p.waitForSelector('.ca-card');
+  assert.equal(await p.locator('.codex-aurora-track').count(),0);
+  await p.getByTitle('移除导入项及已保存的副本').click();
+  await p.getByText('确认移除',{exact:true}).click();
+  await p.waitForSelector('.ca-card',{state:'detached'});
+  await p.reload();
+  await p.locator('.codex-aurora-launch').click();
+  await p.waitForSelector('.ca-empty');
+  assert.equal(await p.locator('.ca-card').count(),0);
+});
+
+test('real video playback, pink palette, split view, HUD, peek, keyboard focus and teardown', async t => {
+  const p = await launch(t);
+  await add(p, [clip, gif]);
+  await p.waitForFunction(() => document.querySelector('video')?.currentTime > .1);
+  assert.equal(await p.locator('video').count(), 1);
+  assert.equal(await p.locator('.codex-aurora-stage').getAttribute('data-panels'), '3');
+  assert.equal(await p.locator('video').evaluate(v => v.muted), false);
+  await p.waitForFunction(()=>document.querySelector('video').webkitAudioDecodedByteCount>0);
+  assert.equal(await p.locator('.codex-aurora-add').evaluate(e => getComputedStyle(e).backgroundColor), 'rgb(255, 157, 199)');
+  const pixels = await p.locator('.codex-aurora-stage canvas').evaluate(canvas => {
+    const ctx = canvas.getContext('2d');
+    return [1,3,5].map(i => [...ctx.getImageData(i * canvas.width / 6, 150, 1, 1).data]);
+  });
+  assert.ok(pixels[0][0] > 20);
+  assert.deepEqual(pixels[0], pixels[2]);
+  await p.screenshot({path:'dist/preview-dark.png'});
+  await p.evaluate(() => document.documentElement.dataset.theme = 'light');
+  assert.equal(await p.locator('.codex-aurora-add').evaluate(e => getComputedStyle(e).backgroundColor), 'rgb(178, 30, 96)');
+  await p.screenshot({path:'dist/preview-light.png'});
+  await p.evaluate(() => document.documentElement.dataset.theme = 'dark');
+  await close(p);
+  await p.keyboard.down('Control');
+  await p.keyboard.down('Alt');
+  await p.waitForSelector('.codex-aurora-hud:visible');
+  await p.keyboard.press('KeyP');
+  await p.keyboard.up('Alt');
+  await p.keyboard.up('Control');
+  assert.ok(await p.locator('.codex-aurora-hud').isVisible());
+  await p.keyboard.press('Alt+0');
+  const frozen = await p.locator('video').evaluate(v => v.paused && v.currentTime);
+  assert.ok(frozen > 0);
+  const frame = await p.locator('.codex-aurora-stage canvas').evaluate(c => c.toDataURL());
+  await p.waitForTimeout(130);
+  assert.equal(await p.locator('video').evaluate(v => v.currentTime), frozen);
+  assert.ok(await p.locator('.codex-aurora-stage canvas').evaluate((c, old) => c.toDataURL() === old, frame));
+  await p.screenshot({path:'dist/player.png'});
+  await p.keyboard.press('Alt+v');
+  assert.equal(await p.locator('#root').evaluate(e => getComputedStyle(e).opacity), '0.12');
+  assert.equal(await p.locator('.codex-aurora-wall').evaluate(e => getComputedStyle(e).opacity), '1');
+  await p.keyboard.press('Escape');
+  assert.equal(await p.locator('#root').evaluate(e => getComputedStyle(e).opacity), '1');
+  await p.locator('textarea').focus();
+  await p.keyboard.press('Alt+9');
+  await p.keyboard.type('test input');
+  assert.equal(await p.locator('textarea').inputValue(), 'test input');
+  assert.equal(await p.locator('.codex-aurora-wall').count(), 1);
+  await p.locator('textarea').blur();
+  await p.setViewportSize({width:690, height:610});
+  await p.waitForSelector('.codex-aurora-stage[data-panels="1"]');
+  await p.keyboard.press('Alt+9');
+  assert.equal(await p.locator('.codex-aurora-wall').count(), 0);
+  assert.equal(await p.evaluate(() => activeURLs.size), 0);
+  await p.keyboard.press('Alt+9');
+  await p.waitForSelector('.codex-aurora-wall');
+  assert.ok(await p.evaluate(() => Aurora.install()));
+  assert.equal(await p.locator('.codex-aurora-launch').count(), 1);
+  assert.ok(await p.evaluate(() => Aurora.uninstall() && Aurora.uninstall()));
+  await p.keyboard.press('Alt+a');
+  assert.equal(await p.locator('.codex-aurora-ui,.codex-aurora-wall,[data-codex-aurora]').count(), 0);
+  assert.equal(await p.evaluate(() => activeURLs.size), 0);
+});
+
+test('durable opt-in, list removal and missing cache', async t => {
+  const p = await launch(t);
+  await add(p, [gif, clip]);
+  await p.waitForSelector('.codex-aurora-stage img');
+  await p.getByTitle('保存到本机，下次自动加载').first().click();
+  await p.waitForSelector('[title="取消本地保存"]');
+  await p.reload();
+  await p.waitForSelector('.codex-aurora-stage img');
+  assert.equal(await p.locator('.ca-card').count(),0);
+  await p.locator('.codex-aurora-launch').click();
+  await p.waitForSelector('.codex-aurora-stage img');
+  assert.equal(await p.locator('.codex-aurora-track').count(), 1);
+  await p.getByTitle('从列表移除').click();
+  await p.waitForSelector('.codex-aurora-track', {state:'detached'});
+  assert.equal(await p.locator('.codex-aurora-wall').count(), 0);
+  await p.evaluate(() => localStorage.setItem('codex-aurora.preferences.v1', JSON.stringify({selected:'gone'})));
+  await p.reload();
+  await p.locator('.codex-aurora-launch').click();
+  await p.waitForSelector('.codex-aurora-panel[open]');
+  assert.equal(await p.locator('.codex-aurora-wall').count(), 0);
+});
+
+test('rapid switching, decode failure, reduced motion and restoration', async t => {
+  const p = await launch(t, { reducedMotion: 'reduce' });
+  await add(p, [clip, {...clip,name:'2.webm'}, {...clip,name:'3.webm'}]);
+  await p.evaluate(() => {
+    const buttons = document.querySelectorAll('.codex-aurora-track .codex-aurora-grow');
+    for (let i = 0; i < 15; i++) buttons[i % 3].click();
+  });
+  await p.waitForSelector('.codex-aurora-wall');
+  assert.equal(await p.evaluate(() => activeURLs.size), 1);
+  assert.equal(await p.locator('video').evaluate(v => v.paused), true);
+  await add(p, [{name: 'corrupt.webm',mimeType:'video/webm',buffer:Buffer.from('bad')}]);
+  await p.getByText(/视频无法播放/).waitFor();
+  assert.equal(await p.locator('[data-codex-aurora]').count(), 0);
+  await p.getByRole('button', {name:'应用壁纸 2.webm'}).click();
+  await p.waitForSelector('.codex-aurora-wall');
+  assert.equal(await p.locator('video').count(), 1);
+  assert.equal(await p.evaluate(() => activeURLs.size), 1);
+});
+
+test('rotation, layout, local drag and drop, and the narrow pink panel', async t => {
+  const p = await launch(t);
+  await p.clock.install();
+  await p.evaluate(encoded => {
+    const bytes = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
+    const transfer = new DataTransfer();
+    for (const name of ['一.gif', '二.gif']) transfer.items.add(new File([bytes], name, {type:'image/gif'}));
+    document.querySelector('.codex-aurora-add').dispatchEvent(new DragEvent('drop', {bubbles:true, dataTransfer:transfer}));
+  }, gif.buffer.toString('base64'));
+  await p.waitForSelector('.codex-aurora-stage img');
+  await p.getByLabel('画面布局').selectOption('double');
+  assert.equal(await p.locator('.codex-aurora-stage img').count(), 2);
+  await p.getByLabel('画面布局').selectOption('contain');
+  assert.equal(await p.locator('.codex-aurora-stage img').evaluate(e => e.style.objectFit), 'contain');
+  await p.getByLabel('轮播间隔').selectOption('30');
+  await p.clock.fastForward(31000);
+  const selected = () => p.locator('.codex-aurora-track .codex-aurora-grow[aria-pressed="true"]').textContent();
+  assert.equal(await selected(), '一.gif');
+  await close(p);
+  await p.waitForFunction(() => !document.querySelector('.codex-aurora-launch').hidden);
+  await p.clock.fastForward(31000);
+  assert.equal(await selected(), '二.gif');
+  await p.keyboard.press('Alt+3');
+  assert.equal(await selected(), '一.gif');
+  await p.keyboard.press('Alt+a');
+  await p.setViewportSize({width:320, height:530});
+  const panel = await p.locator('.codex-aurora-panel').boundingBox();
+  assert.ok(panel.x >= 0 && panel.x + panel.width <= 320 && panel.height <= 530);
+  await p.screenshot({ path:'dist/compact.png' });
+});
+
+test('hidden page pauses video and resumes without losing the user pause state', async t => {
+  const p = await launch(t);
+  await add(p, clip);
+  await p.waitForFunction(() => document.querySelector('video')?.currentTime > .05);
+  await close(p);
+  const visibility = hidden => p.evaluate(value => {
+    Object.defineProperty(document, 'hidden', {value, configurable:true});
+    document.dispatchEvent(new Event('visibilitychange'));
+    return document.querySelector('video').paused;
+  }, hidden);
+  assert.equal(await visibility(true), true);
+  assert.equal(await visibility(false), false);
+  await p.keyboard.press('Alt+0');
+  assert.equal(await visibility(true), true);
+  assert.equal(await visibility(false), true);
+});
+
+test('audio, saved volume, the mirrored sidebar, layouts and remapping survive workspace changes', async t=>{
+  const p=await launch(t);
+  await add(p,[clip]);
+  await p.waitForFunction(()=>document.querySelector('video')?.webkitAudioDecodedByteCount>0);
+  const player=p.locator('body > .codex-aurora-wall video');
+  const original=await player.elementHandle();
+  assert.ok(await original.evaluate(v=>!v.muted && !v.paused));
+  await p.getByTitle('关闭视频声音',{exact:true}).click();
+  assert.equal(await original.evaluate(v=>v.muted),true);
+  await p.getByLabel('视频音量',{exact:true}).evaluate(el=>{el.value=62;el.dispatchEvent(new Event('input'));});
+  assert.ok(await original.evaluate(v=>v.volume===.62 && !v.muted));
+  await p.getByTitle('保存到本机，下次自动加载').click();
+  await p.waitForSelector('[title="取消本地保存"]');
+  await p.getByTitle('设置与热键',{exact:true}).click();
+  assert.ok(await original.evaluate(v=>v.isConnected && !v.paused && document.documentElement.hasAttribute('data-codex-aurora')));
+  const layout=p.getByLabel('画面布局',{exact:true});
+  for(const mode of ['wings','tile','cover','contain','double','triple','auto']){
+    await layout.selectOption(mode);
+    if(mode==='wings')assert.equal(await p.locator('.ca-wings-back').count(),1);
+    if(mode==='tile')assert.ok(Number(await p.locator('.codex-aurora-stage').getAttribute('data-panels'))>=3);
+    assert.equal(await p.locator('video').count(),1);
+  }
+  const key=p.getByLabel('切换静音快捷键',{exact:true});
+  await key.press('Alt+2');
+  assert.equal(await key.getAttribute('aria-invalid'),'true');
+  await key.press('Alt+m');
+  assert.equal(await key.inputValue(),'Alt+M');
+  await p.locator('.ca-config strong').first().click();
+  await p.keyboard.press('Alt+m');
+  assert.ok(await original.evaluate(v=>v.muted));
+  await p.screenshot({path:'dist/settings.png'});
+  await p.getByText('English',{exact:true}).click();
+  assert.ok(await p.getByText('Playback & appearance',{exact:true}).isVisible());
+  await p.getByText('简体中文',{exact:true}).click();
+  assert.ok(await p.getByText('播放与外观',{exact:true}).isVisible());
+  await p.reload();
+  await p.waitForFunction(()=>document.querySelector('video')?.currentTime>.05);
+  assert.equal(await p.locator('.ca-card').count(),0);
+  assert.ok(await player.evaluate(v=>v.muted && v.volume===.62));
+  await p.keyboard.press('Alt+m');
+  assert.ok(await player.evaluate(v=>!v.muted && v.volume===.62));
+  await p.locator('.codex-aurora-launch').click();
+  await p.waitForSelector('.ca-preview canvas');
+  assert.equal(await p.locator('video').count(),1);
+  assert.equal(await p.locator('.codex-aurora-track').count(),1);
+});
+
+test('web pane refuses unsupported addresses, maintains local bookmarks, and only opens approved embeds', async t=>{
+  const p=await launch(t);
+  await p.getByTitle('网页背景',{exact:true}).click();
+  const address=p.getByLabel('网页地址');
+  await address.fill('javascript:void(0)');
+  await p.getByTitle('打开网址').click();
+  assert.ok((await p.locator('.ca-browser .ca-hint').textContent()).includes('HTTPS'));
+  await address.fill('https://example.org/demo');
+  await p.getByTitle('打开网址').click();
+  await p.getByTitle('添加书签').click();
+  assert.equal(await p.locator('.ca-web-links .codex-aurora-grow:is(button)').count(),2);
+  assert.equal(await p.locator('iframe').count(),0);
+  await p.getByTitle('清空访问记录').click();
+  assert.equal(await p.locator('.ca-web-links .codex-aurora-grow:is(button)').count(),1);
+  await p.keyboard.press('Escape');
+  assert.equal(await p.locator('.codex-aurora-panel[open]').count(),0);
+});
+
+test('web player and local wall switch without concurrent playback, Esc returns to the app',async t=>{
+  const p=await browser.newPage();
+  t.after(()=>p.close());
+  p.setDefaultTimeout(4000);
+  await p.route('https://media.example.test/**',r=>r.fulfill({contentType:'video/webm',body:clip.buffer}));
+  await p.goto(preview);
+  await p.locator('.codex-aurora-launch').click();
+  await add(p,[clip]);
+  await p.waitForFunction(()=>document.querySelector('video')?.currentTime>0);
+  await p.getByTitle('网页背景',{exact:true}).click();
+  await p.getByLabel('网页地址').fill('https://media.example.test/clip.webm');
+  await p.getByTitle('打开网址').click();
+  await p.waitForFunction(()=>document.querySelector('.ca-web-player video')?.currentTime>0);
+  assert.equal(await p.locator('video').count(),1);
+  await p.getByTitle('设为网页背景').click();
+  assert.equal(await p.locator('body > .ca-web-wall video').count(),1);
+  await p.keyboard.press('Alt+w');
+  assert.equal(await p.locator('[data-ca-web-full]').count(),1);
+  await p.keyboard.press('Escape');
+  assert.equal(await p.locator('[data-ca-web-full]').count(),0);
+  await p.keyboard.press('Alt+b');
+  await p.waitForFunction(()=>document.querySelector('.codex-aurora-wall video')?.currentTime>0);
+  assert.equal(await p.locator('video').count(),1);
+  assert.equal(await p.locator('.ca-web-wall').count(),0);
+  await p.evaluate(()=>Aurora.uninstall());
+  assert.equal(await p.locator('[data-ca-web],.codex-aurora-ui,video').count(),0);
+});
+
+test('linked media can be added, previewed without a poster and unlinked without deleting the source',async t=>{
+  const p=await launch(t);
+  await p.evaluate(encoded=>{
+    Aurora.uninstall();
+    Aurora.install('desktop');
+    const bytes=Uint8Array.from(atob(encoded),c=>c.charCodeAt(0));
+    window.linkedSource=new File([bytes],'test.webm',{type:'video/webm'});
+    const bridge=window[Symbol.for('codex-aurora.desktop')].bridge;
+    const id='lib-'+('a'.repeat(32));
+    bridge.scan=async()=>({rows:[]});
+    bridge.link=async()=>({rows:[{id,source:'Linked',name:'test.webm',kind:'video',poster:false}]});
+    bridge.unlink=async key=>key===id?{rows:[]}:null;
+    bridge.file=async key=>key===id?linkedSource:null;
+  },clip.buffer.toString('base64'));
+  await p.locator('.codex-aurora-launch').click();
+  await p.waitForSelector('.ca-library[aria-busy=false]');
+  await p.getByTitle('关联本地文件').click();
+  await p.waitForSelector('.ca-tile canvas');
+  await p.locator('.ca-apply').first().click();
+  await p.waitForFunction(()=>document.querySelector('video')?.currentTime>0);
+  await p.locator('.ca-card').hover();
+  await p.getByTitle('取消文件关联').click();
+  await p.getByTitle('取消文件关联').click();
+  assert.equal(await p.locator('.ca-card,video').count(),0);
+  assert.equal(await p.evaluate(()=>linkedSource.size),clip.buffer.length);
+  assert.equal(await p.evaluate(()=>activeURLs.size),0);
+});
+
+test('desktop cold start restores one saved wallpaper, survives a quick panel toggle, temporary imports and occlusion',async t=>{
+  const p=await browser.newPage({viewport:{width:1280,height:760}});
+  const errors=[];
+  p.on('pageerror',e=>errors.push(e.message));
+  t.after(async()=>{await p.close();assert.deepEqual(errors,[]);});
+  p.setDefaultTimeout(5000);
+  const id='lib-'+'a1'.repeat(16);
+  const row={id,name:'saved.webm',kind:'video',source:'Steam',poster:false};
+  await p.goto(preview);
+  await p.evaluate(id=>{
+    Aurora.uninstall();
+    localStorage.setItem('codex-aurora.preferences.v1',JSON.stringify({selected:id,enabled:true,resume:true,volume:30,muted:true}));
+    Aurora.install('desktop');
+    window.bridge=window[Symbol.for('codex-aurora.desktop')].bridge;
+  },id);
+  const resume=await p.evaluate(()=>bridge.next());
+  assert.equal(resume.kind,'resume');
+  assert.deepEqual(resume.ids,[id]);
+  await p.locator('.codex-aurora-launch').click();
+  await p.keyboard.press('Escape');
+  await p.evaluate(({seq,row})=>bridge.finish(seq,{rows:[row],groups:[]}),{seq:resume.seq,row});
+  const media=await p.evaluate(()=>bridge.next());
+  assert.equal(media.kind,'media');
+  assert.deepEqual(media.ids,[id]);
+  await p.evaluate(({seq,id,encoded})=>{
+    const input=bridge.input(seq);
+    const data=new DataTransfer();
+    data.items.add(new File([Uint8Array.from(atob(encoded),c=>c.charCodeAt(0))],'saved.webm',{type:'video/webm'}));
+    input.files=data.files;
+    bridge.finish(seq,[id]);
+  },{seq:media.seq,id,encoded:clip.buffer.toString('base64')});
+  await p.waitForFunction(()=>document.querySelector('.codex-aurora-wall video')?.currentTime>.05);
+  assert.equal(await p.locator('.ca-card,.codex-aurora-panel[open]').count(),0);
+  const events=await p.evaluate(()=>bridge.takeEvents());
+  for(const code of ['config-read','resume-on','enabled','selection-present','resume-start','match-Steam','video-ready'])
+    assert.ok(events.includes(code),code);
+  // Chromium reports a covered window as hidden. Only the launcher's window state may pause.
+  const paused=minimized=>p.evaluate(value=>{
+    Object.defineProperty(document,'hidden',{value:true,configurable:true});
+    document.dispatchEvent(new Event('visibilitychange'));
+    bridge.setHidden(value);
+    return document.querySelector('.codex-aurora-wall video').paused;
+  },minimized);
+  assert.equal(await paused(false),false);
+  assert.equal(await paused(true),true);
+  assert.equal(await paused(false),false);
+  await p.evaluate(()=>{
+    Object.defineProperty(document,'hidden',{value:false,configurable:true});
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  await p.locator('.codex-aurora-launch').click();
+  const scan=await p.evaluate(()=>bridge.next());
+  assert.equal(scan.kind,'catalog');
+  await p.evaluate(({seq,row})=>bridge.finish(seq,{rows:[row],groups:[]}),{seq:scan.seq,row});
+  await p.waitForSelector('.ca-library[aria-busy=false]');
+  await add(p,gif);
+  await p.waitForSelector('.codex-aurora-stage img');
+  assert.equal(await p.evaluate(()=>JSON.parse(localStorage.getItem('codex-aurora.preferences.v1')).selected),id);
+  await p.evaluate(()=>Aurora.uninstall());
+});

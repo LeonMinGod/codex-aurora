@@ -1,0 +1,37 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="AGY Aurora">
+  <title>AGY Aurora</title>
+  <defs>
+    <linearGradient id="auroraA" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#5EE7F5"/>
+      <stop offset="0.5" stop-color="#7C6CFF"/>
+      <stop offset="1" stop-color="#B45CFF"/>
+    </linearGradient>
+    <linearGradient id="auroraB" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#D9E3FF"/>
+    </linearGradient>
+    <radialGradient id="auroraGlow" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0" stop-color="#7C6CFF" stop-opacity="0.55"/>
+      <stop offset="1" stop-color="#7C6CFF" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Ambient aurora bloom -->
+  <circle cx="64" cy="62" r="46" fill="url(#auroraGlow)"/>
+
+  <!-- Screen frame -->
+  <rect x="13" y="25" width="102" height="66" rx="12"
+        fill="none" stroke="url(#auroraA)" stroke-width="7"/>
+
+  <!-- Three vertical panels (the signature 3-panel backdrop mode) -->
+  <rect x="26" y="37" width="24" height="42" rx="5" fill="url(#auroraA)" opacity="0.34"/>
+  <rect x="52" y="37" width="24" height="42" rx="5" fill="url(#auroraA)" opacity="0.62"/>
+  <rect x="78" y="37" width="24" height="42" rx="5" fill="url(#auroraA)" opacity="0.34"/>
+
+  <!-- Play triangle centred on the middle panel -->
+  <path d="M59 47.5 L59 68.5 L75.5 58 Z" fill="url(#auroraB)"/>
+
+  <!-- Stand -->
+  <path d="M46 99 H82" stroke="url(#auroraA)" stroke-width="7" stroke-linecap="round"/>
+  <path d="M64 92 V99" stroke="url(#auroraA)" stroke-width="7" stroke-linecap="round"/>
+</svg>

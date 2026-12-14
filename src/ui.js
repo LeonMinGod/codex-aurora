@@ -1,0 +1,469 @@
+import { intervals, layouts, speeds, timecode, clamp } from './model.js';
+import { navigation } from './navigation.js';
+import { gallery } from './gallery.js';
+import { browserPane } from './web.js';
+import { languages } from './locale.js';
+import logo from './aurora.svg';
+
+const paths = {
+  sliders:'M3 7h5m4 0h9M3 17h10m4 0h4M8 5h4v4H8zM13 15h4v4h-4z',
+  refresh:'M4 11a8 8 0 0 1 14-4l2 3m0-6v6h-6M20 13a8 8 0 0 1-14 4l-2-3m0 6v-6h6',
+  link:'M10 14l4-4m-2-3 3-3a4 4 0 0 1 6 6l-3 3m-6 4-3 3a4 4 0 0 1-6-6l3-3',
+  grid: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+  heart: 'M12 21 4 13C-2 6 6 0 12 6 18 0 26 6 20 13Z',
+  clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
+  up: 'M6 15l6-6 6 6', down: 'M6 9l6 6 6-6',
+  close: 'M6 6l12 12M18 6L6 18',
+  add: 'M5 12h14M12 5v14',
+  play: 'M6 4l13 8-13 8z', pause: 'M8 5v14M16 5v14',
+  prev: 'M5 5v14M19 5L8 12l11 7z', next: 'M19 5v14M5 5l11 7-11 7z',
+  sound: 'M3 9h4l5-4v14l-5-4H3zM16 9q3 3 0 6M19 6q6 6 0 12',
+  mute: 'M3 9h4l5-4v14l-5-4H3zM16 9l6 6M22 9l-6 6',
+  eye: 'M2 12Q12 -3 22 12Q12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
+  pin: 'M8 3h8l-1 7 4 4H5l4-4zM12 14v7',
+  save: 'M6 4h12v17l-6-4-6 4z',
+  trash: 'M4 6h16M9 6V3h6v3M6 6l1 15h10l1-15M10 10v7m4-7v7',
+  photo: 'M3 4h18v16H3zM3 17l5-5 4 4 4-6 5 7M9 8h.1',
+  grip: 'M9 6h.1M15 6h.1M9 12h.1M15 12h.1M9 18h.1M15 18h.1'
+};
+
+function el(tag, cls, text) {
+  const element = document.createElement(tag);
+  if (cls) element.className = cls;
+  if (text != null) element.textContent = text;
+  return element;
+}
+
+function icon(name) {
+  if (name === 'aurora') {
+    const image = el('img','ca-logo');
+    image.alt = '';
+    image.draggable = false;
+    image.src = logo;
+    return image;
+  }
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', paths[name]);
+  svg.append(path);
+  return svg;
+}
+
+function button(name, title, fn, text) {
+  const b = el('button', 'codex-aurora-btn');
+  b.type = 'button';
+  b.title = title;
+  b.setAttribute('aria-label', title);
+  b.append(icon(name));
+  if (text) b.append(text);
+  b.addEventListener('click', fn);
+  return b;
+}
+
+function pressed(b, value) {
+  b.setAttribute('aria-pressed', String(value));
+}
+
+function updateIcon(b, name, title) {
+  if (b.title === title) return;
+  b.title = title;
+  b.setAttribute('aria-label', title);
+  b.replaceChildren(icon(name));
+}
+
+function drag(handle, box, signal) {
+  let start, moved = false;
+  function place(x, y) {
+    box.style.left = clamp(x, 6, Math.max(6, innerWidth - box.offsetWidth - 6)) + 'px';
+    box.style.top = clamp(y, 6, Math.max(6, innerHeight - box.offsetHeight - 6)) + 'px';
+    box.style.transform = 'none';
+    box.style.bottom = box.style.right = 'auto';
+  }
+  const positionKey='codex-aurora.hud.v1';
+  try {
+    const p=JSON.parse(localStorage.getItem(positionKey));
+    if(Number.isFinite(p?.x)&&Number.isFinite(p?.y))place(p.x,p.y);
+  }catch{}
+  handle.addEventListener('pointerdown', e => {
+    if (e.button !== 0) return;
+    moved = false;
+    start = { x: e.clientX, y: e.clientY, left: box.offsetLeft, top: box.offsetTop };
+    const rect = box.getBoundingClientRect();
+    start.left = rect.left;
+    start.top = rect.top;
+    handle.setPointerCapture(e.pointerId);
+  });
+  handle.addEventListener('pointermove', e => {
+    if (!start || !handle.hasPointerCapture(e.pointerId)) return;
+    const dx = e.clientX - start.x, dy = e.clientY - start.y;
+    if (!moved && Math.hypot(dx, dy) < 5) return;
+    moved = true;
+    place(start.left + dx, start.top + dy);
+  });
+  handle.addEventListener('lostpointercapture', () => {
+    if(moved)try{localStorage.setItem(positionKey,JSON.stringify({x:box.offsetLeft,y:box.offsetTop}));}catch{}
+    start=null;
+  });
+  handle.addEventListener('click', e => {
+    if (moved && e.detail) e.stopImmediatePropagation();
+    moved = false;
+  }, true);
+  const constrain = () => {
+    if (box.style.left && !box.hidden) place(box.offsetLeft, box.offsetTop);
+  };
+  window.addEventListener('resize', constrain, { signal });
+  const observer = new ResizeObserver(constrain);
+  observer.observe(box);
+  signal.addEventListener('abort', () => observer.disconnect());
+}
+
+function range(name, limit, change) {
+  const control = el('input', 'codex-aurora-range');
+  control.type = 'range';
+  control.min = '0';
+  control.max = String(limit);
+  control.setAttribute('aria-label', name);
+  control.addEventListener('input', () => change(Number(control.value)));
+  return control;
+}
+
+function select(name, options, change) {
+  const control = el('select', 'codex-aurora-select');
+  control.setAttribute('aria-label', name);
+  for (const [value, text] of Object.entries(options)) control.add(new Option(text, value));
+  control.addEventListener('change', () => change(control.value));
+  return control;
+}
+
+export function createUI(actions, signal, catalog, shelf) {
+  const launch = button('aurora', '极光炫影 · Alt+A', actions.panel, '极光炫影');
+  launch.classList.add('codex-aurora-launch', 'codex-aurora-ui');
+  const panel = el('div', 'codex-aurora-panel codex-aurora-ui');
+  const nav = navigation(launch, panel, signal);
+  const library = gallery(catalog, actions, shelf, {el,button,select,icon});
+  panel.setAttribute('aria-label', '极光炫影');
+  const header = el('div', 'codex-aurora-row ca-header');
+  const mark = el('span', 'codex-aurora-mark');
+  mark.append(icon('aurora'));
+  const title = el('div', 'codex-aurora-grow');
+  title.append(el('strong', '', '极光炫影'), el('small', '', 'CODEX  AURORA'));
+  const toggle = button('eye', '显示背景 · Alt+9', () => actions.toggle('enabled'), '背景');
+  header.append(mark, title, toggle, button('prev', '返回会话', actions.panel, '返回会话'));
+  const input = el('input');
+  input.type = 'file';
+  input.multiple = input.hidden = true;
+  input.accept = '.mp4,.webm,.mkv,.mov,.gif,.webp,.avif,.png,.jpg,.jpeg';
+  input.addEventListener('change', () => {
+    actions.add([...input.files]);
+    input.value = '';
+  });
+  const add = button('add', '添加本地媒体', () => input.click(), '导入本地文件');
+  add.classList.add('codex-aurora-add');
+  const sections=el('div','ca-sections');
+  const tabs=[['library','grid','壁纸库'],['web','eye','网页背景'],['options','sliders','设置与热键']];
+  for(const [key,glyph,label] of tabs){
+    const tabButton=button(glyph,label,()=>tab(key),label);
+    tabButton.dataset.tab=key;
+    sections.append(tabButton);
+  }
+  const importTools=el('div','ca-tools ca-import');
+  const sync=button('refresh','刷新 AGY 与 Steam 媒体库',actions.refresh,'同步');
+  if(actions.link)importTools.append(sync,button('link','关联本地文件',actions.link,'关联文件'));
+  importTools.append(add);
+  header.insertBefore(sections,toggle);
+  header.insertBefore(importTools,toggle);
+  for (const type of ['dragenter', 'dragover', 'dragleave', 'drop']) {
+    panel.addEventListener(type, e => {
+      e.preventDefault();
+      e.stopPropagation();
+      add.classList.toggle('codex-aurora-drag', type === 'dragover' || type === 'dragenter');
+      if (type === 'drop') actions.add([...e.dataTransfer.files]);
+    });
+  }
+  const listTitle = el('div', 'codex-aurora-row codex-aurora-list-title');
+  const count = el('span', 'codex-aurora-grow');
+  const interval = select('轮播间隔', intervals, value => actions.set('interval', Number(value)));
+  listTitle.append(count, interval);
+  const queue = el('div', 'codex-aurora-queue');
+  const saveQueue = button('add','保存队列为播放列表',() => {
+    editor.hidden = false;
+    saveQueue.hidden = true;
+    groupName.focus();
+  },'保存为播放列表');
+  saveQueue.classList.add('ca-save-list');
+  const editor = el('div','ca-list-editor');
+  editor.hidden = true;
+  const groupName = el('input');
+  groupName.maxLength = 40;
+  groupName.placeholder = '播放列表名称';
+  groupName.setAttribute('aria-label',groupName.placeholder);
+  function cancelEdit() {
+    groupName.value = '';
+    editor.hidden = true;
+    saveQueue.hidden = false;
+  }
+  function submit() {
+    if (actions.saveGroup(groupName.value)) cancelEdit();
+    else groupName.focus();
+  }
+  groupName.addEventListener('keydown',e => {
+    if (e.key !== 'Enter' || e.isComposing) return;
+    e.preventDefault();
+    e.stopPropagation();
+    submit();
+  });
+  editor.append(groupName,button('save','保存播放列表',submit),button('close','取消创建',cancelEdit));
+  const message = el('p', 'codex-aurora-message');
+  message.setAttribute('role', 'status');
+  const controls = el('div', 'codex-aurora-section');
+  const layout = select('画面布局', layouts, value => actions.set('layout', value));
+  const layoutRow = el('label', 'codex-aurora-row');
+  layoutRow.append('画面布局', layout);
+  controls.append(layoutRow);
+  const sliders = [];
+  let blur;
+  for (const [key, name, max, unit] of [['shade', '遮光', 95, '%'], ['blur', '模糊', 32, 'px'], ['align','对齐',100,'%']]) {
+    const row = el('label', 'codex-aurora-row');
+    const control = range(name, max, value => actions.set(key, value));
+    if (key === 'blur') blur = control;
+    const number = el('output');
+    sliders.push(s => { control.value = s[key]; number.textContent = s[key] + unit; });
+    row.append(name, control, number);
+    controls.append(row);
+  }
+  const options = el('div', 'codex-aurora-options');
+  const checks = new Map();
+  const advanced = el('div','codex-aurora-options ca-advanced');
+  for (const [key, text] of [['smooth','视频流畅模式'], ['glass', '毛玻璃'], ['shuffle', '随机轮播'], ['pauseOnBlur', '失焦暂停'],['pauseHidden','最小化时暂停'],['reduceMotion','遵循减少动态'],['economy','多屏只播放一屏'],['resume','启动恢复上次壁纸'],['smartEmbed','智能转换播放器链接']]) {
+    const label = el('label');
+    const check = el('input');
+    check.type = 'checkbox';
+    check.dataset.preference = key;
+    if (key === 'pauseOnBlur') label.title = '切换到其他窗口时暂停，返回 Codex 时继续';
+    if (key === 'pauseHidden') label.title = '仅在最小化或收起到托盘时暂停，被其他窗口挡住时继续播放';
+    check.addEventListener('change', () => actions.set(key, check.checked));
+    label.append(check, text);
+    (checks.size<4?options:advanced).append(label);
+    checks.set(key, check);
+  }
+  controls.append(options);
+  const help = el('footer');
+  help.append(el('span', '', 'Ctrl+Alt  播放器'), el('span', '', 'Alt+V  透视'), el('span', '', 'Alt+A  壁纸库'));
+  const body = el('div','ca-body');
+  const right = el('div','ca-settings');
+  const now = el('div','ca-playing','未选择壁纸');
+  const preview = el('div','ca-preview');
+  preview.hidden = true;
+  const scrub = el('div','ca-scrub');
+  const progress = range('当前视频进度',1000,actions.seek);
+  const elapsed = el('span');
+  scrub.append(progress,elapsed);
+  const workspace = el('div','ca-playbar');
+  const pauseButton = button('pause','暂停视频',actions.pause);
+  const muteButton = button('mute','取消静音',actions.mute);
+  workspace.append(button('prev','播放上一项',()=>actions.step(-1)),pauseButton,
+    button('next','播放下一项',()=>actions.step(1)),muteButton,button('eye','查看实际背景',actions.peek,'预览'));
+  const audio=el('div','ca-audio');
+  const gain=range('视频音量',100,n=>actions.set('volume',n));
+  const meter=el('output');
+  const rate=select('视频倍速',Object.fromEntries(speeds.map(n=>[n,n+'×'])),v=>actions.set('speed',Number(v)));
+  audio.append(gain,meter,rate);
+  const audioHint=el('small','ca-audio-hint');
+  const extras=el('div','ca-config');
+  const hotkeys=actions.keys.editor(el);
+  const report=el('p','ca-hint');
+  const rules=el('div','ca-paper');
+  const shortcuts=el('div','ca-paper');
+  const previewHint=el('span','ca-live-label','实时背景');
+  const locale=el('button','codex-aurora-btn ca-language','English');
+  rules.append(locale,el('strong','','播放与外观'),advanced,report);
+  shortcuts.append(el('strong','','快捷键'),hotkeys);
+  extras.append(rules,shortcuts,previewHint);
+  const web=browserPane({el,button},actions,signal);
+  const sectionName=el('strong','','正在使用');
+  right.append(sectionName,now,preview,scrub,workspace,audio,audioHint,message,controls,listTitle,queue,saveQueue,editor,help);
+  let section='library';
+  function tab(name) {
+    section=name;
+    panel.dataset.section=name;
+    for(const b of sections.children)pressed(b,b.dataset.tab===name);
+    importTools.hidden=name!=='library';
+    body.hidden=name!=='library';
+    extras.hidden=name!=='options';
+    if (name==='options')rules.insertBefore(controls,advanced);
+    else if(controls.parentElement!==right)right.insertBefore(controls,listTitle);
+    library.visible(nav.open&&name==='library');
+    web.show(nav.open&&name==='web');
+    panel.scrollTop=0;
+    if(nav.open)actions.repaint();
+  }
+  let warning = '';
+  function keyLabels(){
+    const k=actions.keys.label;
+    launch.title='极光炫影'+(k('panel')?' · '+k('panel'):'');
+    if (warning) launch.title += ' · ' + warning;
+    launch.setAttribute('aria-label',launch.title);
+    help.replaceChildren(el('span','','Ctrl+Alt 播放器'),el('span','',k('peek')+' 透视'),el('span','',k('panel')+' 壁纸库'));
+  }
+  hotkeys.addEventListener('change',keyLabels);
+  keyLabels();
+
+
+  body.append(library.root,right);
+  panel.append(header,input,body,web.root,extras);
+  tab('library');
+  panel.addEventListener('close', () => {library.visible(false);web.show(false);});
+  const hud = el('div', 'codex-aurora-hud codex-aurora-ui');
+  hud.hidden = true;
+  const top = el('div', 'codex-aurora-row');
+  const handle = el('div', 'codex-aurora-handle');
+  handle.append(icon('grip'));
+  drag(handle, hud, signal);
+  const track = el('b', 'codex-aurora-grow');
+  const pin = button('pin', '固定播放器 · Ctrl+Alt+P', actions.pin);
+  const peek = button('eye', '透视观影 · Alt+V', actions.peek);
+  top.append(handle, track, peek, pin, button('aurora', '打开壁纸库', actions.panel));
+  const timeRow = el('div', 'codex-aurora-row');
+  const seek = range('播放进度', 1000, actions.seek);
+  const time = el('span');
+  timeRow.append(seek, time);
+  const buttons = el('div', 'codex-aurora-row');
+  const mute = button('mute', '取消静音', actions.mute);
+  const play = button('play', '播放', actions.pause);
+  const volume = range('音量', 100, value => actions.set('volume', value));
+  const speed = select('播放速度', Object.fromEntries(speeds.map(n => [n, n + '×'])), v => actions.set('speed', Number(v)));
+  buttons.append(button('prev', '上一项 · Alt+3', () => actions.step(-1)), play,
+    button('next', '下一项 · Alt+2', () => actions.step(1)), mute, volume, speed);
+  const optionsRow=el('div','codex-aurora-row');
+  const hudLayout=select('播放器布局',layouts,value=>actions.set('layout',value));
+  const shuffle=button('refresh','切换随机轮播',()=>actions.toggle('shuffle'),'随机');
+  const backward=button('prev','快退 10 秒',()=>actions.skip(-10),'10s');
+  const ahead=button('next','快进 10 秒',()=>actions.skip(10),'10s');
+  const remaining=el('span','codex-aurora-grow');
+  optionsRow.append(hudLayout,shuffle,remaining,backward,ahead);
+  hud.append(top, timeRow, buttons,optionsRow);
+  let ticker;
+  function countdown(seconds) {
+    clearInterval(ticker);remaining.textContent='';
+    if(!seconds)return;
+    const end=Date.now()+seconds*1000;
+    const tick=()=>{remaining.textContent=timecode(Math.max(0,(end-Date.now())/1000));};
+    tick();ticker=setInterval(tick,1000);
+  }
+  signal.addEventListener('abort',()=>clearInterval(ticker),{once:true});
+  const back = button('close', '退出透视', actions.peek, '退出预览 · Esc');
+  back.classList.add('codex-aurora-back', 'codex-aurora-ui');
+  back.hidden = true;
+  document.body.append(hud, back);
+  languages([launch,panel,hud,back],locale,signal);
+
+  let rendered = null;
+  function list(items, active, imported) {
+    library.update(imported,items,active);
+    now.textContent = active?.file.name || '点击左侧封面应用壁纸';
+    count.textContent = '队列  ·  ' + items.length;
+    // Selection, playback and favorite changes should not rebuild a long queue.
+    if (items.length === rendered?.length && items.every((item,i) =>
+        item === rendered[i].item && item.saved === rendered[i].saved && item.busy === rendered[i].busy)) {
+      for (const {choose,item} of rendered) pressed(choose, item === active);
+      return;
+    }
+    rendered = [];
+    const scrollTop = queue.scrollTop;
+    const fragment = document.createDocumentFragment();
+    queue.hidden = !items.length;
+    if (!items.length) cancelEdit();
+    saveQueue.hidden = !items.length || !editor.hidden;
+    for (const [index,item] of items.entries()) {
+      const row = el('div', 'codex-aurora-row codex-aurora-track');
+      const choose = button(item.kind === 'video' ? 'play' : 'photo', item.file.name, () => actions.choose(item));
+      choose.append(el('span', '', item.file.name));
+      choose.classList.add('codex-aurora-grow');
+      pressed(choose, item === active);
+      const save = button('save', item.saved ? '取消本地保存' : '保存到本机，下次自动加载', () => actions.save(item));
+      pressed(save, item.saved);
+      save.disabled = item.busy;
+      const remove = button('trash', '从列表移除', () => actions.remove(item));
+      remove.disabled = item.busy;
+      row.append(choose);
+      if (items.length > 1) {
+        const up = button('up','上移一位',()=>actions.move(item,-1));
+        const down = button('down','下移一位',()=>actions.move(item,1));
+        up.disabled = index === 0;
+        down.disabled = index === items.length-1;
+        row.append(up,down);
+      }
+      if (!item.stream) row.append(save);
+      row.append(remove);
+      rendered.push({item,choose,saved:item.saved,busy:item.busy});
+      fragment.append(row);
+    }
+    queue.replaceChildren(fragment);
+    queue.scrollTop = scrollTop;
+  }
+
+  return {
+    repair() {
+      for (const node of [launch,hud,back]) if (!node.isConnected) document.body.append(node);
+    },
+    warning(text) {
+      warning = text;
+      launch.toggleAttribute('data-warning',!!text);
+      keyLabels();
+      message.textContent = text;
+    },
+    list, panel, hud, nav, preview, web, tab, countdown, counts(missing,skipped){
+      report.textContent='源文件缺失 '+missing+' 项 · 已跳过 '+skipped+' 个不支持的项目';
+    }, sample:library.sample, groups:library.groups, loading:library.loading,
+    show() { if (nav.show()) tab(section); },
+    notify(text) { message.textContent = text; },
+    update(s, current, video) {
+      web.update(s);
+      pressed(toggle, s.enabled);
+      pressed(pin, s.pinned);
+      pressed(peek, s.peek);
+      back.hidden = !s.peek;
+      launch.hidden = s.peek || nav.open || web.interactive;
+      hud.hidden = nav.open || web.active || !current || !s.enabled || !(s.pinned || s.held);
+      scrub.hidden = !video;
+      pauseButton.disabled=!current;
+      muteButton.disabled=!video;
+      gain.value=s.volume;rate.value=s.speed;
+      meter.textContent=s.muted?'已静音':s.volume+'%';
+      audio.hidden=audioHint.hidden=backward.hidden=ahead.hidden=!video;
+      if (!video) audioHint.textContent='';
+      hudLayout.value=s.layout;
+      pressed(shuffle,s.shuffle);
+      updateIcon(pauseButton,s.paused?'play':'pause',s.paused?'继续视频':'暂停视频');
+      updateIcon(muteButton,s.muted?'mute':'sound',s.muted?'开启视频声音':'关闭视频声音');
+      track.textContent = current?.file.name || '';
+      for (const control of [timeRow, volume, mute, speed]) control.hidden = !video;
+      updateIcon(play, s.paused ? 'play' : 'pause', s.paused ? '播放' : '暂停');
+      updateIcon(mute, s.muted ? 'mute' : 'sound', s.muted ? '取消静音' : '静音');
+      volume.value = s.volume;
+      speed.value = s.speed;
+      layout.value = s.layout;
+      interval.value = s.interval;
+      sliders.forEach(fn => fn(s));
+      const fast = Boolean(s.smooth && video);
+      blur.disabled = checks.get('glass').disabled = fast;
+      blur.closest('label').hidden = fast;
+      for (const [key, input] of checks) input.checked = s[key];
+    },
+    progress(video) {
+      if(video && video.currentTime>1 && !video.muted && video.webkitAudioDecodedByteCount===0)
+        audioHint.textContent='暂未解码到音轨，请检查原视频是否有声。';
+      else audioHint.textContent='';
+      const duration = video?.duration;
+      seek.value = progress.value = duration ? video.currentTime / duration * 1000 : 0;
+      time.textContent = elapsed.textContent = timecode(video?.currentTime) + ' / ' + timecode(duration);
+    },
+    destroy() {
+      library.visible(false);
+      for (const node of [launch, hud, panel, back]) node.remove();
+    }
+  };
+}
