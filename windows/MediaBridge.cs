@@ -109,7 +109,7 @@ namespace CodexAurora {
             "resume-error","match-Aurora","match-Linked","match-Steam","match-saved","file-error",
             "video-ready","image-ready","playing","playing-muted","autoplay-muted","paused",
             "play-blocked","play-policy","play-error","decode-1","decode-2","decode-3","decode-4",
-            "wall-reattached","audio-adjusted"
+            "wall-reattached","audio-adjusted","hold-user","hold-minimized","hold-blur","hold-none"
         };
         bool soundBlocked;
         void Record(string code) {
@@ -130,6 +130,7 @@ namespace CodexAurora {
                 case "playing-muted": Status = soundBlocked ? "系统限制有声自动播放，已静音播放。" : "视频正在静音播放。"; break;
                 case "audio-adjusted": case "playing": soundBlocked = false; Status = "视频正在播放。"; break;
                 case "paused": Status = "视频已暂停。"; break;
+                case "hold-minimized": Status = "Codex 已最小化，视频暂停中。"; break;
                 case "image-ready": Status = "图片壁纸已显示。"; break;
             }
         }

@@ -3,7 +3,7 @@
 export function desktopBridge(signal, visibility) {
   const pending = [];
   const events = [];
-  let current, waiter, seq = 0;
+  let current, waiter, lastEvent, seq = 0;
   function send(kind,ids=[],cancel) {
     if (signal.aborted || cancel?.aborted) return Promise.reject(new Error('cancelled'));
     return new Promise((resolve,reject) => {
@@ -78,6 +78,9 @@ export function desktopBridge(signal, visibility) {
     setHidden: visibility,
     syncWindow: () => waiter?.(),
     report(code) {
+      // A looping video fires "playing" on every lap. Repeats carry no new state.
+      if (code === lastEvent) return;
+      lastEvent = code;
       if (events.length === 24) events.shift();
       events.push(code);
     },

@@ -673,9 +673,13 @@ test('desktop cold start restores one saved wallpaper, survives a quick panel to
     bridge.setHidden(value);
     return document.querySelector('.codex-aurora-wall video').paused;
   },minimized);
+  await p.evaluate(()=>bridge.takeEvents());
   assert.equal(await paused(false),false);
+  assert.ok(!(await p.evaluate(()=>bridge.takeEvents())).some(code=>code.startsWith('hold-')));
   assert.equal(await paused(true),true);
+  assert.deepEqual((await p.evaluate(()=>bridge.takeEvents())).filter(code=>code.startsWith('hold-')),['hold-minimized']);
   assert.equal(await paused(false),false);
+  assert.deepEqual((await p.evaluate(()=>bridge.takeEvents())).filter(code=>code.startsWith('hold-')),['hold-none']);
   await p.evaluate(()=>{
     Object.defineProperty(document,'hidden',{value:false,configurable:true});
     document.dispatchEvent(new Event('visibilitychange'));
@@ -689,4 +693,30 @@ test('desktop cold start restores one saved wallpaper, survives a quick panel to
   await p.waitForSelector('.codex-aurora-stage img');
   assert.equal(await p.evaluate(()=>JSON.parse(localStorage.getItem('codex-aurora.preferences.v1')).selected),id);
   await p.evaluate(()=>Aurora.uninstall());
+});
+
+test('wallpaper removes the host transcript fades under the header and around the composer, and restores them when off',async t=>{
+  const p=await launch(t);
+  await p.evaluate(()=>{
+    const host=document.createElement('style');
+    host.textContent=`[data-app-shell-fade]{position:absolute;inset:0 0 auto;height:44px;background-image:linear-gradient(#181818,transparent)}
+      .qa-footer{position:relative}.qa-footer:has([data-thread-composer-backdrop] [data-composer-body])::before{content:"";position:absolute;inset:50% 0 0;background:linear-gradient(transparent,#181818)}
+      .qa-footer:has([data-thread-composer-backdrop] [data-composer-body])::after{content:"";position:absolute;inset:100% 0 0;background:#181818}`;
+    document.head.append(host);
+    // Outside <main>: the open library hides the native page content on its own.
+    document.body.insertAdjacentHTML('beforeend','<div data-app-shell-fade></div><div class="thread-scroll-container"><div class="qa-footer"><div data-thread-composer-backdrop><div data-composer-body></div></div></div></div>');
+  });
+  const read=()=>p.evaluate(()=>{
+    const footer=document.querySelector('.qa-footer');
+    return [getComputedStyle(document.querySelector('[data-app-shell-fade]')).display,
+      getComputedStyle(footer,'::before').backgroundImage==='none',getComputedStyle(footer,'::after').backgroundColor];
+  });
+  assert.deepEqual(await read(),['block',false,'rgb(24, 24, 24)']);
+  await add(p,gif);
+  await p.waitForSelector('.codex-aurora-stage img');
+  assert.deepEqual(await read(),['none',true,'rgba(0, 0, 0, 0)']);
+  await close(p);
+  await p.keyboard.press('Alt+9');
+  await p.waitForSelector('.codex-aurora-wall',{state:'detached'});
+  assert.deepEqual(await read(),['block',false,'rgb(24, 24, 24)']);
 });

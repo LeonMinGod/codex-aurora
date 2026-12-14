@@ -16,6 +16,13 @@
   background-color: transparent !important;
 }
 :root[data-codex-aurora] [data-app-shell-page-surface="true"] { background-image: none !important; }
+/* Codex fades the transcript into its solid surface under the header and around the
+   composer. Over a wallpaper those fades read as dark bands. */
+:root[data-codex-aurora] [data-app-shell-fade] { display: none !important; }
+:root[data-codex-aurora] :is(.thread-scroll-container, [data-app-action-timeline-scroll]) > :has([data-thread-composer-backdrop])::before,
+:root[data-codex-aurora] :is(.thread-scroll-container, [data-app-action-timeline-scroll]) > :has([data-thread-composer-backdrop])::after {
+  background: none !important;
+}
 :root[data-codex-aurora="glass"] :is(.app-shell-left-panel, [data-app-shell-page-sidebar="true"] > aside) {
   background-color: rgb(var(--codex-aurora-tint) / .3) !important;
   backdrop-filter: blur(14px);

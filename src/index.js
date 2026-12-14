@@ -68,9 +68,15 @@ export function install(rawCatalog) {
     }
   });
 
+  // Log why we hold playback, so a bare "paused" in the log is known to come from Chromium.
+  let holdReason = null;
   function render() {
     if (signal.aborted) return;
-    const paused = state.paused || (state.pauseHidden && isHidden()) || (state.pauseOnBlur && !document.hasFocus());
+    const reason = state.paused ? 'user' : state.pauseHidden && isHidden() ? 'minimized' :
+      state.pauseOnBlur && !document.hasFocus() ? 'blur' : null;
+    if (reason !== holdReason) report('hold-' + (reason || 'none'));
+    holdReason = reason;
+    const paused = reason !== null;
     const view={...state,paused,muted:state.muted||restoringSound,webMode};
     scene.update(state.enabled && !webMode && !broken ? active : null, { ...view,dock:ui.nav.open && ui.preview.parentElement && !ui.preview.closest('[hidden].ca-body') ? ui.preview : null });
     ui.update(view,active,scene.video);

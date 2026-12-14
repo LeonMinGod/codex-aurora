@@ -1,4 +1,4 @@
-# Codex Aurora · 极光炫影 0.5.1
+# Codex Aurora · 极光炫影 0.5.2
 
 Windows x64 的独立动态背景工具。支持 Microsoft Store 版 Codex，便携版无需另装 Node、浏览器插件或桌面扩展。
 
@@ -28,7 +28,7 @@ Windows x64 的独立动态背景工具。支持 Microsoft Store 版 Codex，便
 - 首次打开媒体库时只读加载 AGY Aurora 的 `wallpapers/library.json`、本地封面及播放列表。优先使用 AGY Lab 的 Aurora 库，找不到时尝试 Antigravity 和旧版 PowerTools。支持 `AGY_AURORA_DATA_DIR` 和 `AGY_LAB_GEMINI_DIR`。
 - 按 Steam 注册表和库配置读取 Wallpaper Engine 创意工坊及 myprojects 中的本地媒体，按文件路径去重，跳过场景、网页、应用和不可读素材。不会向 AGY 或 Steam 写入任何数据。读取 Wallpaper Engine 配置里可映射到本机媒体的播放列表，按内容去重。
 - 启动器按媒体 ID 核对本地索引及文件类型，用浏览器的 File 和临时 Blob 地址提供封面与播放文件。不启动 HTTP 媒体服务，不更改 Codex 内容安全策略。每页最多读取 12 张封面，翻页和离开时释放缩略图。视频播放时按需读取原文件。程序包不包含个人媒体。
-- 视频流畅模式默认开启。播放视频时关闭实时背景滤镜，分屏使用单路解码和最高 1280 × 800 的合成画布。关闭流畅模式可恢复实时模糊。
+- 视频流畅模式默认开启。播放视频时关闭实时背景滤镜，分屏使用单路解码和最高 1280 × 800 的合成画布。关闭流畅模式可恢复实时模糊。壁纸生效时会去掉 Codex 在标题栏下方和输入框周围的深色渐隐层，关闭壁纸后恢复。
 
 - 默认通过文件选择器直接播放，不复制到项目。只有点书签才会把副本写入当前应用的 IndexedDB，单项最多 256 MiB，合计 1 GiB。再次点书签取消保存。手动导入的视频在首次播放时生成一张临时封面，最多缓存 32 张。
 - 偏好、播放队列、收藏、最近播放和自建列表保存在客户端本机。列表使用素材标识，下次进入媒体库时重新匹配，不记录临时播放地址。AGY、Steam 和已点书签保存的导入项可跨启动恢复，普通临时导入只在当前会话可用。若有临时文件，请先保存或移出队列，再创建播放列表。
@@ -58,7 +58,7 @@ Windows x64 的独立动态背景工具。支持 Microsoft Store 版 Codex，便
 
 ## 开发
 
-Windows x64，Node.js 22 或更高版本，Windows PowerShell，.NET Framework 4.8。运行 `npm ci --ignore-scripts`、`npm run build`、`npm test`。浏览器测试使用本机 Chrome 或 Edge，可用 CHROME_PATH 指定 Chromium 可执行文件。构建生成 `dist/v0.5.1/Codex Aurora.exe`、`dist/codex-aurora-win-x64.zip` 与 `dist/preview.html`。离线预览使用模拟窗口，不会读取本机 AGY 或 Steam 库。可选运行 `scripts/Use-Desktop.ps1` 更新指向本项目历史版本的已有桌面快捷方式，旧链接会备份进 dist。
+Windows x64，Node.js 22 或更高版本，Windows PowerShell，.NET Framework 4.8。运行 `npm ci --ignore-scripts`、`npm run build`、`npm test`。浏览器测试使用本机 Chrome 或 Edge，可用 CHROME_PATH 指定 Chromium 可执行文件。构建生成 `dist/v0.5.2/Codex Aurora.exe`、`dist/codex-aurora-win-x64.zip` 与 `dist/preview.html`。离线预览使用模拟窗口，不会读取本机 AGY 或 Steam 库。可选运行 `scripts/Use-Desktop.ps1` 更新指向本项目历史版本的已有桌面快捷方式，旧链接会备份进 dist。
 
 安装 Chrome 且拥有 Steam 视频素材时，可运行 `node scripts/check-library.mjs` 通过独立 Chromium 测试真实索引、封面、文件读取、分组、视频定位与播放。运行 `node scripts/measure.mjs` 测量本机样本，环境变量 `AURORA_BENCH_SOURCE` 可指定测试视频。测试不会连接正在使用的 Codex。
 
