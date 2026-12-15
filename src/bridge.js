@@ -4,10 +4,10 @@ export function desktopBridge(signal, visibility) {
   const pending = [];
   const events = [];
   let current, waiter, lastEvent, seq = 0;
-  function send(kind,ids=[],cancel) {
+  function send(kind,ids=[],cancel,guest) {
     if (signal.aborted || cancel?.aborted) return Promise.reject(new Error('cancelled'));
     return new Promise((resolve,reject) => {
-      const job = {kind, ids, seq:++seq, resolve, reject};
+      const job = {kind, ids, guest, seq:++seq, resolve, reject};
       const stop=()=>{
         const index=pending.indexOf(job);
         if (index>=0) pending.splice(index,1);
@@ -35,8 +35,8 @@ export function desktopBridge(signal, visibility) {
         waiter=null;
         if (!current) current=pending.shift();
         if (!current) return resolve({kind:'idle'});
-        const {seq,kind,ids}=current;
-        resolve({seq,kind,ids});
+        const {seq,kind,ids,guest}=current;
+        resolve({seq,kind,ids,guest});
       };
       const timer=setTimeout(ready,2000);
       waiter=ready;
@@ -85,6 +85,7 @@ export function desktopBridge(signal, visibility) {
       events.push(code);
     },
     takeEvents: () => events.splice(0),
+    guest:request=>send('guest',[],null,request),
     scan:()=>send('catalog'),
     resume:id=>send('resume',[id]),
     link:()=>send('link'),

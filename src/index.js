@@ -355,6 +355,7 @@ export function install(rawCatalog) {
     refresh:()=>loadLibrary('scan'),link:bridge?()=>loadLibrary('link'):null,
     unlink:item=>loadLibrary('unlink',item.id),
     skip:amount=>{const v=currentVideo();if(v&&Number.isFinite(v.duration))v.currentTime=clamp(v.currentTime+amount,0,v.duration);},
+    guest:bridge?.guest,
     web:value=>{
       webMode=value;
       if (value) state.enabled=true;

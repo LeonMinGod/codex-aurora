@@ -96,6 +96,22 @@ namespace CodexAurora {
         }
     }
 
+    internal sealed class GuestRequest {
+        public string op { get; set; }
+        public string mode { get; set; }
+        public string url { get; set; }
+        public bool muted { get; set; }
+        public int width { get; set; }
+        public int height { get; set; }
+        public int left { get; set; }
+        public int top { get; set; }
+        public int right { get; set; }
+        public int bottom { get; set; }
+    }
+    internal interface IWebGuest : IDisposable {
+        Task<object> Request(GuestRequest command);
+    }
+
     internal class MediaBridge : IDisposable {
         const string Guard = "location.protocol==='app:'&&location.hostname==='-'&&location.pathname==='/index.html'&&document.body";
         const string Instance = "window[Symbol.for('codex-aurora.desktop')]";
@@ -170,12 +186,17 @@ namespace CodexAurora {
         }
 
         readonly Func<bool> windowHidden;
-        internal MediaBridge(ClientWebSocket socket, MediaSource library, Func<bool> windowHidden = null) {
+        readonly IWebGuest guest;
+        internal MediaBridge(ClientWebSocket socket, MediaSource library, Func<bool> windowHidden = null, IWebGuest guest = null) {
+            this.guest = guest;
             this.socket = socket;
             this.library = library;
             this.windowHidden = windowHidden;
         }
-        public void Dispose() { if (socket != null) socket.Dispose(); }
+        public void Dispose() {
+            if (guest != null) guest.Dispose();
+            if (socket != null) socket.Dispose();
+        }
 
         protected virtual async Task<string> Exchange(string request, CancellationToken cancel) {
             await socket.SendAsync(new ArraySegment<byte>(Encoding.UTF8.GetBytes(request)), WebSocketMessageType.Text, true, cancel);
@@ -225,6 +246,7 @@ namespace CodexAurora {
             public string kind { get; set; }
             public int seq { get; set; }
             public string[] ids { get; set; }
+            public GuestRequest guest { get; set; }
             public string[] events { get; set; }
         }
 
@@ -273,6 +295,7 @@ namespace CodexAurora {
                 else if (job.kind=="resume" && job.ids!=null && job.ids.Length==1 && job.ids[0]!=null) data=library.Scan(job.ids[0]);
                 else if (job.kind=="link") data=library.Link(null, token);
                 else if (job.kind=="unlink" && job.ids!=null && job.ids.Length==1 && job.ids[0]!=null) data=library.Link(job.ids[0], token);
+                else if (job.kind=="guest" && guest!=null && job.guest!=null) data=await guest.Request(job.guest);
                 else data = await Files(job, token);
                 await Evaluate("return " + Service + "?.finish(" + job.seq + "," + json.Serialize(data) + ");", true, token);
             }

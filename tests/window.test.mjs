@@ -986,3 +986,84 @@ test('v054 a web page disguised as a media URL never replaces the live local dec
   assert.equal(await p.locator('.ca-web-player').count(),0);
   assert.ok(await p.locator('.ca-web-dock').isHidden());
 });
+
+async function desktopWeb(t) {
+  const p=await launch(t);
+  await p.evaluate(()=>{
+    Aurora.uninstall();
+    Aurora.install('desktop');
+    const bridge=window[Symbol.for('codex-aurora.desktop')].bridge;
+    bridge.scan=async()=>({rows:[]});
+    window.requests=[];
+    const sample=document.createElement('canvas');
+    sample.width=32; sample.height=18;
+    const frame=sample.toDataURL('image/jpeg').split(',')[1];
+    (async()=>{
+      while(true){
+        const job=await bridge.next();
+        if(!job)break;
+        if(job.kind==='idle')continue;
+        if(job.kind!=='guest'){bridge.finish(job.seq,{});continue;}
+        const cmd=job.guest;
+        requests.push(cmd);
+        bridge.finish(job.seq,{ready:true,error:window.failGuest,escape:window.escapeGuest,
+          frame:cmd.mode==='wall'?frame:null});
+        window.escapeGuest=false;
+      }
+    })();
+  });
+  await p.locator('.codex-aurora-launch').click();
+  await p.waitForSelector('.ca-library[aria-busy=false]');
+  await p.locator('[data-tab=web]').click();
+  await p.getByLabel('链接地址').fill('https://example.org/watch');
+  return p;
+}
+
+test('v055 desktop guest opens once, needs explicit sharing, returns from full view and releases',async t=>{
+  const p=await desktopWeb(t);
+  await p.getByTitle('打开链接').click();
+  await p.waitForFunction(()=>requests.some(r=>r.op==='open'&&r.url==='https://example.org/watch'),null,{timeout:2000});
+  await p.getByTitle('媒体全屏交互').click();
+  await p.waitForFunction(()=>requests.at(-1)?.mode==='full');
+  await p.evaluate(()=>window.escapeGuest=true);
+  await p.waitForFunction(()=>requests.at(-1)?.mode==='dock');
+  assert.equal(await p.evaluate(()=>requests.some(r=>r.mode==='wall')),false);
+  await p.getByTitle('设为背景').click();
+  await p.waitForFunction(()=>document.querySelector('.ca-web-wall canvas')?.width===32);
+  assert.equal(await p.locator('iframe,webview').count(),0);
+  await p.locator('.codex-aurora-launch').click();
+  await p.locator('[data-tab=web]').click();
+  await p.waitForFunction(()=>requests.at(-1)?.mode==='dock');
+  await p.getByTitle('停止网络媒体').click();
+  await p.waitForFunction(()=>requests.at(-1)?.op==='stop');
+  assert.equal(await p.evaluate(()=>requests.filter(r=>r.op==='open').length),1);
+  assert.equal(await p.locator('.ca-web-player,[data-ca-web]').count(),0);
+});
+
+test('v055 failed native navigation leaves the local decoder running',async t=>{
+  const p=await desktopWeb(t);
+  await p.locator('[data-tab=library]').click();
+  await add(p,clip);
+  await p.waitForFunction(()=>document.querySelector('.codex-aurora-wall video')?.currentTime>0);
+  const original=await p.locator('.codex-aurora-wall video').elementHandle();
+  await p.locator('[data-tab=web]').click();
+  await p.evaluate(()=>window.failGuest='navigation');
+  await p.getByTitle('打开链接').click();
+  await p.waitForFunction(()=>requests.at(-1)?.op==='stop',null,{timeout:2000});
+  assert.ok(await original.evaluate(v=>v.isConnected && !v.paused));
+  assert.match(await p.locator('.ca-browser .ca-hint').textContent(),/失败/);
+});
+
+test('v055 leaving an unshared page stops the guest without a single wallpaper request',async t=>{
+  const p=await desktopWeb(t);
+  await p.getByTitle('打开链接').click();
+  await p.waitForFunction(()=>requests.some(r=>r.op==='open' && r.muted),null,{timeout:2000});
+  await p.getByTitle('网页静音').click();
+  await p.waitForFunction(()=>requests.at(-1)?.muted===false);
+  await p.getByTitle('重新加载媒体').click();
+  await p.waitForFunction(()=>requests.some(r=>r.op==='reload'));
+  await p.locator('[data-tab=library]').click();
+  await p.waitForFunction(()=>requests.at(-1)?.op==='stop');
+  assert.equal(await p.evaluate(()=>requests.some(r=>r.mode==='wall')),false);
+  assert.equal(await p.locator('.ca-web-player,[data-ca-web]').count(),0);
+});

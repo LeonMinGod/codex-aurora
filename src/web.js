@@ -1,4 +1,6 @@
-// Only native media may enter the wallpaper layer. Never navigate a guest page.
+import { browse } from './guest.js';
+
+// Non-media URLs need the launcher-owned browser or an explicit external link.
 export function webTarget(text) {
   let url;
   try { url=new URL(text.trim()); } catch { return null; }
@@ -13,7 +15,7 @@ export function networkMedia({el,button},actions,signal) {
   const form=el('form','ca-address');
   const address=el('input');
   address.type='url';
-  address.placeholder='HTTPS 视频或图片直链';
+  address.placeholder=actions.guest?'HTTPS 网页、视频或图片直链':'HTTPS 视频或图片直链';
   address.setAttribute('aria-label','链接地址');
   const go=button('play','打开链接',()=>open(address.value),'打开');
   const fav=button('heart','添加书签',()=>remember(address.value,true));
@@ -22,20 +24,29 @@ export function networkMedia({el,button},actions,signal) {
   form.append(address,go,fav,ext);
   form.onsubmit=e=>{e.preventDefault();open(address.value);};
   const dock=el('div','ca-web-dock');
-  const note=el('p','ca-hint','仅支持 HTTPS 视频和图片直链。普通网页请在外部浏览器打开。');
+  const hint=actions.guest?'普通网页由独立的 WebView2 打开。仅在设为背景后，网页画面才会传入 Codex。':'仅支持 HTTPS 视频和图片直链。普通网页请在外部浏览器打开。';
+  const note=el('p','ca-hint',hint);
   const tools=el('div','ca-tools');
-  const apply=button('eye','设为背景',()=>{actions.close();place(false);},'设为背景');
+  const apply=button('eye','设为背景',()=>{if(guest)shared=true;actions.close();place(false);},'设为背景');
   const full=button('grid','媒体全屏交互',()=>interact(),'全屏交互');
   const exit=button('close','停止网络媒体',()=>stop(),'返回本地壁纸');
-  const reload=button('refresh','重新加载媒体',()=>{if(active)open(target);},'刷新');
+  const reload=button('refresh','重新加载媒体',()=>{if(guest)guest.command('reload');else if(active)open(target);},'刷新');
   const lastMedia=()=>store.history.find(url=>webTarget(url).kind!=='external');
   const resume=button('play','继续上次媒体',()=>open(lastMedia()),'继续上次媒体');
   const hud=button('pin','直链悬浮播放',actions.openHud,'悬浮播放');
-  tools.append(apply,full,hud,reload,exit);
+  const previous=button('prev','网页后退',()=>guest.command('back'));
+  const next=button('next','网页前进',()=>guest.command('forward'));
+  const sound=button('mute','网页静音',()=>{
+    sound.setAttribute('aria-pressed',String(guest.command('mute')));
+  },'网页静音');
+  const site=el('b','ca-guest-host');
+  site.hidden=true;
+  tools.append(site,previous,next,reload,sound,apply,full,hud,exit);
   const links=el('div','ca-web-links');
   const saved=el('div'),history=el('div');
   links.append(saved,history);
-  root.append(form,note,resume,dock,tools,links);
+  root.append(form,note,resume,tools,dock,links);
+  let guest,opening,shared=false;
   let player,target,live,pending,active=false,interactive=false;
   const back=button('close','退出全屏交互',()=>interact(false),'返回会话 · Esc');
   back.classList.add('codex-aurora-ui','codex-aurora-back');
@@ -66,7 +77,7 @@ export function networkMedia({el,button},actions,signal) {
         const url=new URL(u);
         const label=store.titles[u] || url.hostname+url.pathname;
         const external=webTarget(u).kind==='external';
-        const link=button(external?'link':'play',(external?'外部链接 ':'打开 ')+url.hostname,()=>open(u),label);
+        const link=button(external?'link':'play',(external&&!actions.guest?'外部链接 ':'打开 ')+url.hostname,()=>open(u),label);
         link.classList.add('codex-aurora-grow');
         row.append(link);
         if(star){
@@ -120,6 +131,7 @@ export function networkMedia({el,button},actions,signal) {
   }
   function place(inPanel) {
     if(!player || !active)return;
+    if(guest)guest.move(interactive?'full':inPanel?'dock':'wall');
     const parent=inPanel?dock:document.body;
     player.classList.toggle('ca-web-wall',!inPanel);
     if(player.parentElement!==parent) {
@@ -132,8 +144,13 @@ export function networkMedia({el,button},actions,signal) {
   }
   function interact(value=!interactive){
     if(!active)return;
-    if(value) {actions.close();place(false);}
     interactive=value;
+    if(value) {actions.close();place(false);}
+    else if(guest) {
+      if(shared)place(false);
+      else actions.openBrowser();
+    }
+    if(value)back.lastChild.textContent=guest&&!shared?'返回网页面板 · Esc':'返回会话 · Esc';
     back.hidden=!value;
     document.documentElement.toggleAttribute('data-ca-web-full',value);
     if(value)back.focus({preventScroll:true});
@@ -145,13 +162,19 @@ export function networkMedia({el,button},actions,signal) {
     if(node.tagName==='VIDEO'){node.pause();node.load();}
   }
   function cancelPending(){
+    if(opening){opening.close();opening=null;note.textContent=hint;}
     if(!pending)return;
     release(pending);
     pending=null;
-    note.textContent='仅支持 HTTPS 视频和图片直链。普通网页请在外部浏览器打开。';
+    note.textContent=hint;
   }
   function stop(replacing=false){
     cancelPending();
+    if(guest){
+      guest.close();guest=null;shared=false;
+      site.textContent='';site.hidden=true;
+      note.textContent=hint;
+    }
     if(interactive)interact(false);
     playRequest=null;
     if(live)release(live);
@@ -166,6 +189,42 @@ export function networkMedia({el,button},actions,signal) {
     resume.hidden=!lastMedia();
     if(was && !replacing && !signal.aborted) actions.web(false);
   }
+  function openPage(url){
+    if(guest)stop();
+    if(!root.closest('[open]') || root.hidden)actions.openBrowser();
+    const canvas=el('canvas');
+    note.textContent='正在启动独立网页视图…';
+    const session=opening=browse(actions.guest,url,dock,canvas,result=>{
+      if(opening===session && result.ready){
+        opening=null;
+        if(active)stop(true);
+        guest=session;target=url;active=true;
+        player=el('div','ca-web-player');
+        player.append(canvas);
+        resume.hidden=hud.hidden=true;
+        previous.hidden=next.hidden=sound.hidden=tools.hidden=dock.hidden=false;
+        sound.setAttribute('aria-pressed','true');
+        note.textContent='网页默认静音。设为背景会将当前网页画面传入 Codex，请避免显示隐私信息。';
+        actions.web(true);
+        place(true);
+      }
+      if(guest!==session)return;
+      if(result.host && result.host!==site.textContent){
+        site.textContent=result.host;
+        site.hidden=false;
+      }
+      previous.disabled=!result.back;
+      next.disabled=!result.forward;
+      if(result.escape && interactive)interact(false);
+    },error=>{
+      if(error==='stop'){if(!signal.aborted)note.textContent='网页视图关闭失败，请检查启动器。';return;}
+      if(opening===session)cancelPending();
+      else if(guest===session)stop();
+      else return;
+      if(error==='runtime')note.textContent='未找到 WebView2 运行时，请安装后重试。';
+      else note.textContent=error==='navigation'?'网页加载失败，请检查地址和网络。':'网页视图启动或传输失败，请检查启动器与 WebView2 运行时。';
+    });
+  }
   function open(text){
     cancelPending();
     text=text.trim();
@@ -175,7 +234,8 @@ export function networkMedia({el,button},actions,signal) {
     ext.href=t.src; ext.hidden=false;
     remember(text);
     if(t.kind==='external'){
-      note.textContent='Codex 不支持内嵌网页。请点「外部打开」，或输入视频、图片直链。';
+      if(actions.guest)openPage(t.src);
+      else note.textContent='离线预览不提供网页视图。请点「外部打开」，或输入视频、图片直链。';
       return;
     }
     // An extension is only a hint. Keep the existing decoder and queue alive
@@ -200,6 +260,7 @@ export function networkMedia({el,button},actions,signal) {
       if(active)stop(true);
       target=text;active=true;
       resume.hidden=true;
+      previous.hidden=next.hidden=sound.hidden=true;
       hud.hidden=!video;
       player=el('div','ca-web-player');
       live=candidate;
@@ -219,13 +280,20 @@ export function networkMedia({el,button},actions,signal) {
   }
   stop();showLinks();
   signal.addEventListener('abort',()=>{stop();back.remove();},{once:true});
-  return {root,stop,interact,get loading(){return !!pending;},get video(){return live?.tagName==='VIDEO'?live:null;},get active(){return active;},get interactive(){return interactive;},
-    show(value){root.hidden=!value;if(!value)cancelPending();if(active)place(value);},
-    toggle(){if(active || pending)stop();else if(target)open(target);else actions.openBrowser();},
+  return {root,stop,interact,get loading(){return !!(opening||pending);},get video(){return live?.tagName==='VIDEO'?live:null;},get active(){return active;},get interactive(){return interactive;},
+    show(value){
+      root.hidden=!value;
+      if(!value){
+        cancelPending();
+        if(guest && !shared && !interactive){stop();return;}
+      }
+      if(active)place(value);
+    },
+    toggle(){if(active || pending || opening)stop();else if(target)open(target);else actions.openBrowser();},
     update(s){if(!player)return;
       document.documentElement.toggleAttribute('data-codex-aurora-peek',s.peek);
       player.style.setProperty('--web-shade',s.peek?0:s.shade/100);
-      player.style.setProperty('--web-blur',(s.peek || (s.smooth && live.tagName==='VIDEO') ? 0 : s.blur)+'px');
+      player.style.setProperty('--web-blur',(s.peek || (s.smooth && live?.tagName==='VIDEO') ? 0 : s.blur)+'px');
       if(live?.tagName==='VIDEO'){
         live.muted=s.muted;live.volume=s.volume/100;live.playbackRate=s.speed;
         if (s.paused) { playRequest=null; live.pause(); }

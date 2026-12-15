@@ -171,7 +171,7 @@ namespace CodexAurora {
                 var dest = new UriBuilder("ws", IPAddress.Loopback.ToString(), port, "devtools/page/" + id).Uri;
                 await ws.ConnectAsync(dest, cancel);
                 if (Closed) throw new InvalidOperationException("Codex 已关闭。");
-                var channel = new MediaBridge(ws, library, WindowHidden);
+                var channel = new MediaBridge(ws, library, WindowHidden, remove ? null : new WebGuest(() => owner.MainWindowHandle));
                 await channel.Install(remove, Source(), cancel);
                 return channel;
             } catch {

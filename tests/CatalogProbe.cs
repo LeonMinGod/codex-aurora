@@ -8,7 +8,7 @@ using System.Threading.Tasks;
 namespace CodexAurora {
     // The test runner forwards only the fixed production media operations to an isolated browser.
     sealed class TestChannel : MediaBridge {
-        internal TestChannel(string index) : base(null, new MediaSource(index)) {}
+        internal TestChannel(string index, IWebGuest guest = null) : base(null, new MediaSource(index), null, guest) {}
         protected override Task<string> Exchange(string request, CancellationToken token) {
             Console.WriteLine(request);
             var response = Console.ReadLine();

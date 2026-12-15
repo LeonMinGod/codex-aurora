@@ -165,7 +165,7 @@ export function createUI(actions, signal, catalog, shelf) {
   const add = button('add', '添加本地媒体', () => input.click(), '导入本地文件');
   add.classList.add('codex-aurora-add');
   const sections=el('div','ca-sections');
-  const tabs=[['library','grid','壁纸库'],['web','eye','网络媒体'],['options','sliders','设置与热键']];
+  const tabs=[['library','grid','壁纸库'],['web','eye',actions.guest?'网页与媒体':'网络媒体'],['options','sliders','设置与热键']];
   for(const [key,glyph,label] of tabs){
     const tabButton=button(glyph,label,()=>tab(key),label);
     tabButton.dataset.tab=key;
