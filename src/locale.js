@@ -11,7 +11,7 @@ const names={
   '播放速度':'Speed','视频倍速':'Playback speed','网络媒体已加载。点「返回本地壁纸」结束网络播放。':'Media loaded. Choose Back to files to stop playback.',
   '我的播放列表':'My playlists','AGY 播放列表':'AGY playlists','Steam 播放列表':'Steam playlists',
   '媒体库':'All media','我的收藏':'Favorites','最近播放':'Recent','全部类型':'All types','我的导入':'Imports','本地关联':'Linked',
-  '搜索壁纸':'Search wallpapers','播放这组':'Play group','轮播这组':'Rotate group','删除列表':'Delete','重命名':'Rename','保存当前列表':'Update list',
+  '搜索壁纸':'Search wallpapers','播放这组':'Play group','播放当前分组':'Play selected group','删除列表':'Delete','重命名':'Rename','保存当前列表':'Update list',
   '正在使用':'Now playing','点击左侧封面应用壁纸':'Select a wallpaper','视频':'Video','图片':'Image','预览':'Preview','开启视频声音':'Unmute','关闭视频声音':'Mute',
   '音量':'Volume','视频音量':'Video volume','左移一位':'Move left','右移一位':'Move right',
   '壁纸设置':'Wallpaper settings','重置当前壁纸':'Reset this wallpaper','重置':'Reset',

@@ -1343,3 +1343,121 @@ test('v059 legacy global double never follows the HUD to an unconfigured wallpap
   assert.deepEqual(saved.profiles['lib-'+'2'.repeat(32)],{layout:'triple',flip:true});
   assert.equal(saved.profiles[saved.selected],undefined);
 });
+
+async function soundState(p){
+  await p.waitForFunction(()=>document.querySelector('.codex-aurora-wall video')?.readyState>=2);
+  return p.locator('.codex-aurora-wall video').evaluate(v=>[v.muted,v.volume,v.paused]);
+}
+
+test('v0510 legacy global mute cannot silence the next item or a timed switch',async t=>{
+  const p=await launch(t);
+  await add(p,[clip,{...clip,name:'second.webm'},{...clip,name:'third.webm'}]);
+  for(let i=1;i<=3;i++){
+    await p.getByTitle('保存到本机，下次自动加载').first().click();
+    await p.waitForFunction(n=>document.querySelectorAll('[title="取消本地保存"]').length===n,i);
+  }
+  await p.evaluate(()=>{
+    const {queue}=JSON.parse(localStorage.getItem('codex-aurora.collections.v1'));
+    localStorage.setItem('codex-aurora.preferences.v1',JSON.stringify({
+      selected:queue[0],muted:true,volume:14,interval:30,profiles:{
+        [queue[0]]:{muted:false,volume:22},[queue[2]]:{muted:true,volume:9}
+      }
+    }));
+  });
+  await p.clock.install();
+  await p.reload();
+  await p.waitForFunction(()=>document.querySelector('.codex-aurora-wall video')?.currentTime>0);
+  await p.locator('.codex-aurora-launch').click();
+  await p.waitForSelector('.ca-library[aria-busy=false]');
+  await p.getByTitle('打开悬浮播放器').click();
+  const next=p.locator('.codex-aurora-hud [title^="下一项"]');
+  assert.deepEqual(await soundState(p),[false,.22,false]);
+  await next.click();
+  assert.deepEqual(await soundState(p),[false,.14,false]);
+  await next.click();
+  assert.deepEqual(await soundState(p),[true,.09,false]);
+  await next.click();
+  await p.clock.fastForward(31000);
+  await p.waitForFunction(()=>document.querySelector('.codex-aurora-hud b').textContent==='second.webm');
+  assert.deepEqual(await soundState(p),[false,.14,false]);
+  const saved=await p.evaluate(()=>JSON.parse(localStorage.getItem('codex-aurora.preferences.v1')));
+  assert.equal(saved.muted,false);
+  assert.equal(saved.volume,14);
+  assert.ok(Object.values(saved.profiles).some(s=>s.muted&&s.volume===9));
+});
+
+test('v0510 unmuting a zero slider respects the configured volume instead of jumping to 35',async t=>{
+  const p=await launch(t);
+  await p.evaluate(()=>{
+    Aurora.uninstall();
+    localStorage.setItem('codex-aurora.preferences.v1',JSON.stringify({volume:14}));
+    Aurora.install();
+  });
+  await p.locator('.codex-aurora-launch').click();
+  await add(p,clip);
+  await soundState(p);
+  await p.getByLabel('视频音量',{exact:true}).evaluate(e=>{e.value=0;e.dispatchEvent(new Event('input'));});
+  assert.deepEqual(await soundState(p),[true,0,false]);
+  await p.getByTitle('开启视频声音').click();
+  assert.deepEqual(await soundState(p),[false,.14,false]);
+});
+
+for(const error of ['NotAllowedError','NotSupportedError']){
+  test('v0510 HUD next clears only the failed playback state after '+error,async t=>{
+    const p=await launch(t);
+    await add(p,[clip,{...clip,name:'second.webm'}]);
+    await soundState(p);
+    await p.getByTitle('打开悬浮播放器').click();
+    const next=p.locator('.codex-aurora-hud [title^="下一项"]');
+    await p.evaluate(error=>{
+      const play=HTMLMediaElement.prototype.play;
+      HTMLMediaElement.prototype.play=function(){
+        if(!this.closest('.codex-aurora-wall'))return play.call(this);
+        HTMLMediaElement.prototype.play=play;
+        window.rejected=true;
+        return Promise.reject(new DOMException('test',error));
+      };
+    },error);
+    await next.click();
+    await p.waitForFunction(()=>window.rejected);
+    assert.deepEqual(await soundState(p),[error==='NotAllowedError',.35,error!=='NotAllowedError']);
+    await next.click();
+    assert.deepEqual(await soundState(p),[false,.35,false]);
+    await p.locator('.codex-aurora-hud [title="暂停"]').click();
+    await next.click();
+    assert.deepEqual(await soundState(p),[false,.35,true]);
+  });
+}
+
+test('v0510 one group button keeps the library open and uses the queue interval',async t=>{
+  const p=await browser.newPage();
+  t.after(()=>p.close());
+  p.setDefaultTimeout(4500);
+  await p.clock.install();
+  await p.goto(preview);
+  await p.evaluate(()=>{
+    Aurora.uninstall();
+    const stream=document.createElement('canvas').toDataURL();
+    const rows=['晨','午'].map((name,i)=>({id:'lib-'+String(i).repeat(32),name,kind:'image',source:'Steam',stream}));
+    Aurora.install({rows,groups:[{name:'精选',ids:rows.map(r=>r.id)}]});
+  });
+  const panel=p.locator('.codex-aurora-panel[open]');
+  const interval=p.getByLabel('轮播间隔');
+  const current=()=>p.locator('.codex-aurora-hud b').textContent();
+  for(const seconds of [0,1800]){
+    await p.locator('.codex-aurora-launch').click();
+    await p.waitForSelector('.ca-library[aria-busy=false]');
+    await p.getByLabel('筛选壁纸或播放列表').selectOption('list-0');
+    assert.equal(await p.getByTitle('定时轮播此列表').count(),0);
+    await interval.selectOption(String(seconds));
+    await p.getByTitle('播放当前分组').click();
+    assert.ok(await panel.isVisible());
+    assert.equal(await interval.inputValue(),String(seconds));
+    assert.equal(await p.locator('.codex-aurora-track').count(),2);
+    await p.clock.fastForward(1801000);
+    assert.equal(await current(),'晨');
+    await close(p);
+    await p.clock.fastForward(1801000);
+    assert.equal(await current(),seconds?'午':'晨');
+  }
+});

@@ -7,15 +7,17 @@ export const MAX_LIBRARY = 1024 * 1024 ** 2;
 export function loadSettings() {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY));
-    // Legacy global layouts were chosen for a single screen, not every new item.
+    // Legacy layout and mute were global. Only explicit per-item choices should travel with a wallpaper.
     const settings=preferences(raw);
     settings.layout=defaults.layout;
+    settings.muted=defaults.muted;
     const profiles=new Map();
     for(const [id,profile] of Object.entries(raw?.profiles || {})){
       if(!profile || typeof profile!=='object')continue;
       const valid=preferences(profile);
       const overrides=Object.fromEntries(itemKeys.filter(key=>valid[key]===profile[key]).map(key=>[key,valid[key]]));
       if(overrides.layout===settings.layout)delete overrides.layout;
+      if(overrides.muted===settings.muted)delete overrides.muted;
       if(Object.keys(overrides).length)profiles.set(id,overrides);
     }
     return { settings, profiles, selected: typeof raw?.selected === 'string' ? raw.selected : null,

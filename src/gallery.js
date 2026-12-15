@@ -75,12 +75,6 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
   }
   const play = button('play','播放当前分组',()=>actions.playGroup(rows),'播放这组');
   bar.append(group,find,play);
-  const rotate=button('refresh','定时轮播此列表',()=>{
-    if(rows.length<2)return;
-    actions.playGroup(rows);
-    actions.startRotation();
-  },'轮播这组');
-  bar.append(rotate);
   const meta = el('div','ca-meta');
   const counter = el('span');
   const stat = el('span','ca-library-summary');
@@ -320,8 +314,6 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
     sort.setAttribute('aria-pressed',String(sorting));
     grid.toggleAttribute('data-sort',sorting);
     play.disabled = !rows.length;
-    rotate.hidden=!(group.value.startsWith('mine-')||group.value.startsWith('list-'));
-    rotate.disabled=rows.length<2;
     if(grid.hidden)return;
     paginate();
     if (!rows.length) {

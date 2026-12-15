@@ -1,6 +1,6 @@
 import { createScene } from './scene.js';
 import { createUI } from './ui.js';
-import { clamp, itemKeys, isAuxiliary, mediaKind, nextIndex } from './model.js';
+import { clamp, defaults, itemKeys, isAuxiliary, mediaKind, nextIndex } from './model.js';
 import { loadSettings, saveSettings, library } from './storage.js';
 import css from './style.css';
 import { resources } from './gallery.js';
@@ -17,8 +17,7 @@ export function install(rawCatalog) {
   const style = document.createElement('style');
   style.textContent = css;
   const { settings, selected, status, profiles=new Map() } = loadSettings();
-  // The existing preferences remain the baseline. Never persist a temporary
-  // import's overrides until the user explicitly saves that file.
+  // A temporary import keeps its overrides in memory until explicitly saved.
   let webProfile={};
   function profile(){
     if(webMode)return webProfile;
@@ -51,7 +50,13 @@ export function install(rawCatalog) {
   report(settings.enabled ? 'enabled' : 'disabled');
   report(selected ? 'selection-present' : 'selection-empty');
   const catalog = resources();
-  let loading = false, loaded = false, webMode=false, restoringSound=false;
+  let loading = false, loaded = false, webMode=false;
+  // Browser playback failures belong to the current source, never the user's preferences.
+  let restoringSound=false, playBlocked=false;
+  function clearPlaybackBlock(){
+    if(restoringSound || playBlocked)ui.warning('');
+    restoringSound=playBlocked=false;
+  }
   const forward=[];
   const shelf = collections();
   let lastStable = selected, generation = 0, pendingRestore, collectionDirty = false;
@@ -82,7 +87,7 @@ export function install(rawCatalog) {
       return;
     }
     report('play-blocked');
-    state.paused = true;
+    playBlocked = true;
     state.pinned = true;
     ui.warning('播放未能启动，请点播放器中的播放键。');
     render();
@@ -97,7 +102,7 @@ export function install(rawCatalog) {
       state.pauseOnBlur && !document.hasFocus() ? 'blur' : null;
     if (reason !== holdReason) report('hold-' + (reason || 'none'));
     holdReason = reason;
-    const paused = reason !== null;
+    const paused = reason !== null || playBlocked;
     const tuning=profile();
     const view={...state,...tuning,paused,muted:(tuning.muted??state.muted)||restoringSound,webMode,
       customized:Object.keys(tuning).length>0};
@@ -114,7 +119,7 @@ export function install(rawCatalog) {
     const interval=state.interval*1000;
     if (reset || !remaining) remaining=interval;
     const possible=interval && active && (loaded ? items.length : shelf.queue?.length)>1;
-    const running=possible && state.enabled && !state.paused && !webMode && !ui.nav.open &&
+    const running=possible && state.enabled && !state.paused && !playBlocked && !webMode && !ui.nav.open &&
       (!state.pauseHidden || !isHidden()) && !(state.reduceMotion && reduce.matches) &&
       (!state.pauseOnBlur || document.hasFocus());
     if (running) {
@@ -144,6 +149,7 @@ export function install(rawCatalog) {
     if (!item && !restoring) lastStable = null;
     if (item && (webMode || ui.web.loading)) ui.web.stop();
     if (!walk) forward.length=0;
+    if(active!==item)clearPlaybackBlock();
     active = item;
     broken = null;
     state.peek = false;
@@ -234,6 +240,7 @@ export function install(rawCatalog) {
   }
 
   function set(key, value) {
+    if(key==='paused' && playBlocked)clearPlaybackBlock();
     if (key==='muted'||key==='volume') {
       if (restoringSound) { ui.warning(''); report('audio-adjusted'); }
       restoringSound=false;
@@ -241,7 +248,7 @@ export function install(rawCatalog) {
     if(itemKeys.includes(key)){
       const values={...profile(),[key]:value};
       if(key==='volume')values.muted=!value;
-      if(key==='muted'&&!value&&!(values.volume??state.volume))values.volume=35;
+      if(key==='muted'&&!value&&!(values.volume??state.volume))values.volume=state.volume || defaults.volume;
       for(const k of Object.keys(values))if(values[k]===state[k])delete values[k];
       tune(values);
     }else state[key] = value;
@@ -258,7 +265,10 @@ export function install(rawCatalog) {
     persist();
   }
 
-  function toggle(key) { set(key, key==='muted'&&restoringSound ? false : !(profile()[key]??state[key])); }
+  function toggle(key) {
+    const temporary=(key==='muted' && restoringSound) || (key==='paused' && playBlocked);
+    set(key, !temporary && !(profile()[key]??state[key]));
+  }
   function enqueue(item) {
     if (!items.includes(item)) items.unshift(item);
     if (!active) choose(item); else { refreshList(); rotate(); saveCollection(); }
@@ -376,16 +386,12 @@ export function install(rawCatalog) {
       saveCollection();
     },
     openHud:()=>{ state.pinned=true; ui.nav.close(); },
-    startRotation:()=>{
-      if(!state.interval)set('interval',60);
-      state.paused=false;
-      ui.nav.close();render();rotate();
-    },
     refresh:()=>loadLibrary('scan'),link:bridge?()=>loadLibrary('link'):null,
     unlink:item=>loadLibrary('unlink',item.id),
     skip:amount=>{const v=currentVideo();if(v&&Number.isFinite(v.duration))v.currentTime=clamp(v.currentTime+amount,0,v.duration);},
     guest:bridge?.guest,
     web:value=>{
+      clearPlaybackBlock();
       webMode=value;
       if (value) state.enabled=true;
       state.peek=false;
