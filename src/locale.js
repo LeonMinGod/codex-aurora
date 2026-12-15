@@ -33,8 +33,12 @@ const names={
   '网页与媒体':'Web & media','网页前进':'Forward','网页后退':'Back','网页静音':'Mute page','返回网页面板 · Esc':'Back to web panel · Esc',
   'HTTPS 网页、视频或图片直链':'HTTPS page, video or image URL',
   '普通网页由独立的 WebView2 打开。仅在设为背景后，网页画面才会传入 Codex。':'WebView2 opens pages separately. Only setting a wallpaper sends frames to Codex.',
-  '网页默认静音。设为背景会将当前网页画面传入 Codex，请避免显示隐私信息。':'Pages start muted. Setting a wallpaper sends the page view to Codex. Keep private information off screen.',
-  '正在启动独立网页视图…':'Starting WebView2…','网页加载失败，请检查地址和网络。':'Page failed to load. Check the address and connection.',
+  '设为背景会将网页画面传入 Codex，请避免显示隐私信息。':'Setting a wallpaper sends the page view to Codex. Keep private information off screen.',
+  '开启网页声音':'Unmute page','取消网页加载':'Cancel page load','取消加载':'Cancel',
+  '已拦截弹窗或跨站跳转。设为背景会将网页画面传入 Codex。':'Pop-up or cross-site navigation blocked. Setting a wallpaper sends the page view to Codex.',
+  '网页加载超时，请检查连接或更换地址。':'Page timed out. Check your connection or try a different address.',
+  '已拦截跨站重定向。请直接输入目标网站的地址。':'Cross-site redirect blocked. Enter the destination address directly.',
+  '正在打开网页…':'Opening page…','网页加载失败，请检查地址和网络。':'Page failed to load. Check the address and connection.',
   '未找到 WebView2 运行时，请安装后重试。':'Install the WebView2 Runtime to open pages.',
   '网页视图关闭失败，请检查启动器。':'Could not close the page. Check the launcher.',
   '网页视图启动或传输失败，请检查启动器与 WebView2 运行时。':'Could not display the page. Check the launcher and WebView2 Runtime.',
@@ -49,7 +53,7 @@ const names={
 };
 function translation(s){
   if (Object.hasOwn(names,s)) return names[s];
-  return s.replace(/^播放列表 ·/,'Playlist ·').replace(/^队列\s*·/,'Queue ·').replace(/^书签 ·/,'Bookmarks ·').replace(/^最近访问 ·/,'History ·')
+  return s.replace(/^第 (\d+) 页$/,'Page $1').replace(/^播放列表 ·/,'Playlist ·').replace(/^队列\s*·/,'Queue ·').replace(/^书签 ·/,'Bookmarks ·').replace(/^最近访问 ·/,'History ·')
     .replace(/^(\d+) 项$/,'$1 items').replace(/^(\d+) 个播放列表$/,'$1 playlists')
     .replace(/^(\d+) 分钟$/,'$1 min').replace(/^(\d+) 小时$/,'$1 h').replace(/^(\d+) 秒$/,'$1 s')
     .replace(/^源文件缺失 (\d+) 项 · 已跳过 (\d+) 个不支持的项目$/,'Missing $1 · Skipped $2')

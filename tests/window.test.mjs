@@ -141,6 +141,8 @@ test('discard late posters after paging, handle corrupt files and revoke thumbna
   t.after(()=>p.close());
   p.setDefaultTimeout(4000);
   await p.goto(preview);
+  // Force a four-by-three viewport so a cancelled batch has exactly one successor.
+  await p.addStyleTag({content:'.codex-aurora-panel .ca-library .ca-grid{flex:0 0 450px;width:540px;}'});
   await p.evaluate(()=>{
     Aurora.uninstall();
     Aurora.install('desktop');
@@ -206,6 +208,7 @@ test('media library page supports groups, thumbnail search, queue and pagination
     return canvas.toDataURL().split(',')[1];
   }),colors);
   const labels=['日落山谷','海盐与风','紫色黎明','樱花晴空','晚霞','月光群岛','远山薄雾','云端之上','落日余晖','海岸线','粉色黄昏','夜航','星光'];
+  for(let i=1;i<=24;i++)labels.push('远方 · '+i);
   const rows=labels.map((name,i)=>{
     const id=String(i+1).padStart(32,'0');
     const src='data:image/png;base64,'+posters[i%12];
@@ -215,9 +218,11 @@ test('media library page supports groups, thumbnail search, queue and pagination
   const groups=[{name:'日落精选',ids:[rows[4].id,rows[0].id]}];
   await p.evaluate(({rows,groups})=>{Aurora.uninstall();Aurora.install({rows,groups});},{rows,groups});
   await p.locator('.codex-aurora-launch').click();
-  assert.equal(await p.locator('.ca-card').count(),12);
+  const capacity=()=>p.locator('.ca-grid').evaluate(e=>Number(e.dataset.pageSize));
+  const initial=await capacity();
+  assert.equal(await p.locator('.ca-card').count(),initial);
   await p.getByTitle('下一页',{exact:true}).click();
-  assert.equal(await p.locator('.ca-card').count(),1);
+  assert.equal(await p.locator('.ca-card').count(),Math.min(initial,rows.length-initial));
   const search=p.getByLabel('搜索壁纸');
   await search.fill('山谷');
   assert.equal(await p.locator('.ca-card').count(),1);
@@ -251,7 +256,7 @@ test('media library page supports groups, thumbnail search, queue and pagination
   assert.equal(await p.locator('[data-codex-aurora-view]').count(),0);
   await p.keyboard.press('Escape');
   assert.equal(await p.locator('[data-codex-aurora-view]').count(),1);
-  assert.equal(await p.locator('.ca-card').count(),12);
+  assert.equal(await p.locator('.ca-card').count(),await capacity());
   await p.getByRole('button',{name:'返回会话'}).click();
   assert.equal(await p.locator('.ca-tile').count(),0);
   assert.equal(await p.locator('.codex-aurora-wall img').count(),1);
@@ -749,6 +754,7 @@ test('v053 groups by origin, keeps mirrored Steam lists, searches original names
   assert.deepEqual(await names(),['午','晨','夜']);
   await p.evaluate(()=>{Aurora.uninstall();Aurora.install(fixture);});
   await enter();
+  await p.waitForSelector('.ca-library[aria-busy=false] .ca-card');
   assert.deepEqual(await names(),['午','晨','夜']);
   await p.locator('.ca-enqueue').last().click();
   await filter.selectOption('queue');
@@ -1007,7 +1013,7 @@ async function desktopWeb(t) {
         if(job.kind!=='guest'){bridge.finish(job.seq,{});continue;}
         const cmd=job.guest;
         requests.push(cmd);
-        bridge.finish(job.seq,{ready:true,error:window.failGuest,escape:window.escapeGuest,
+        bridge.finish(job.seq,{ready:!window.holdNavigation,blocked:window.blocked, error:window.failGuest,escape:window.escapeGuest,
           frame:cmd.mode==='wall'?frame:null});
         window.escapeGuest=false;
       }
@@ -1055,18 +1061,25 @@ test('v055 failed native navigation leaves the local decoder running',async t=>{
   assert.match(await p.locator('.ca-browser .ca-hint').textContent(),/失败/);
 });
 
-test('v055 leaving an unshared page stops the guest without a single wallpaper request',async t=>{
+test('v058 guest sound defaults on and a user mute persists without sharing frames',async t=>{
   const p=await desktopWeb(t);
   await p.getByTitle('打开链接').click();
-  await p.waitForFunction(()=>requests.some(r=>r.op==='open' && r.muted),null,{timeout:2000});
+  await p.waitForFunction(()=>requests.some(r=>r.op==='open'),null,{timeout:2000});
+  assert.equal(await p.evaluate(()=>requests[0].muted),false);
   await p.getByTitle('网页静音').click();
-  await p.waitForFunction(()=>requests.at(-1)?.muted===false);
+  await p.waitForFunction(()=>requests.at(-1)?.muted===true);
   await p.getByTitle('重新加载媒体').click();
   await p.waitForFunction(()=>requests.some(r=>r.op==='reload'));
   await p.locator('[data-tab=library]').click();
   await p.waitForFunction(()=>requests.at(-1)?.op==='stop');
   assert.equal(await p.evaluate(()=>requests.some(r=>r.mode==='wall')),false);
   assert.equal(await p.locator('.ca-web-player,[data-ca-web]').count(),0);
+  await p.locator('[data-tab=web]').click();
+  await p.getByTitle('打开链接').click();
+  await p.waitForFunction(()=>requests.filter(r=>r.op==='open').length===2);
+  assert.equal(await p.evaluate(()=>requests.filter(r=>r.op==='open')[1].muted),true);
+  await p.getByTitle('开启网页声音').click();
+  await p.waitForFunction(()=>requests.at(-1)?.muted===false);
 });
 
 async function nativeSurfaces(t) {
@@ -1200,4 +1213,80 @@ test('v057 library separates item controls from global settings and keeps a scro
   assert.equal(await p.locator('.ca-config .ca-audio,.ca-config .codex-aurora-section').count(),0);
   await close(p);
   await p.waitForFunction(()=>activeURLs.size===1);
+});
+
+test('v058 slow pages can be cancelled and time out without unloading the wallpaper',async t=>{
+  const p=await desktopWeb(t);
+  await p.locator('[data-tab=library]').click();
+  await add(p,clip);
+  await p.waitForFunction(()=>document.querySelector('.codex-aurora-wall video')?.currentTime>0);
+  const original=await p.locator('.codex-aurora-wall video').elementHandle();
+  await p.locator('[data-tab=web]').click();
+  await p.evaluate(()=>window.holdNavigation=true);
+  await p.getByTitle('打开链接').click();
+  await p.waitForFunction(()=>requests.length>=2);
+  assert.ok(await p.getByTitle('取消网页加载').isVisible());
+  await p.getByTitle('取消网页加载').click();
+  await p.waitForFunction(()=>requests.at(-1)?.op==='stop');
+  await p.clock.install();
+  await p.getByTitle('打开链接').click();
+  await p.clock.fastForward(22000);
+  assert.match(await p.locator('.ca-browser .ca-hint').textContent(),/超时/);
+  assert.ok(await original.evaluate(v=>v.isConnected && !v.paused));
+  assert.equal(await p.locator('.ca-web-player').count(),0);
+});
+
+test('v058 blocked popups leave the original guest usable',async t=>{
+  const p=await desktopWeb(t);
+  await p.evaluate(()=>window.blocked=2);
+  await p.getByTitle('打开链接').click();
+  await p.waitForSelector('.ca-web-player');
+  assert.match(await p.locator('.ca-browser .ca-hint').textContent(),/拦截/);
+  assert.equal(await p.evaluate(()=>requests.filter(r=>r.op==='open').length),1);
+});
+
+test('v058 gallery fills whole rows, pins numbered pages above the queue and resizes',async t=>{
+  const p=await browser.newPage({viewport:{width:1880,height:970}});
+  t.after(()=>p.close());
+  p.setDefaultTimeout(4000);
+  await p.goto(preview);
+  await p.evaluate(()=>{
+    const src=document.createElement('canvas').toDataURL();
+    Aurora.uninstall();
+    Aurora.install({rows:Array.from({length:174},(_,i)=>({
+      id:'lib-'+String(i).padStart(32,'0'),name:'Art '+i,source:'Steam',kind:'image',poster:src,stream:src
+    })),groups:[]});
+  });
+  await p.locator('.codex-aurora-launch').click();
+  await p.waitForSelector('.ca-card');
+  async function check(){
+    const [n,cols,gap,footer]=await p.evaluate(()=>{
+      const rect=s=>document.querySelector(s).getBoundingClientRect();
+      const pager=rect('.ca-pager');
+      return [document.querySelectorAll('.ca-card').length,
+        getComputedStyle(document.querySelector('.ca-grid')).gridTemplateColumns.split(' ').length,
+        pager.top-rect('.ca-card:last-child').bottom,rect('.ca-queue-block').top-pager.bottom];
+    });
+    assert.equal(n%cols,0);
+    assert.ok(gap>=0&&gap<=20,'pager gap '+gap);
+    assert.ok(footer>=0&&footer<=22,'queue gap '+footer);
+    return n;
+  }
+  const size=await check();
+  assert.ok(size>12);
+  await p.locator('.ca-pager').getByText('3',{exact:true}).click();
+  assert.equal(await p.locator('.ca-name').first().textContent(),'Art '+size*2);
+  await p.setViewportSize({width:1230,height:770});
+  await p.waitForFunction(n=>document.querySelectorAll('.ca-card').length<n,size);
+  assert.ok(await check()<size);
+  assert.ok((await p.locator('.ca-name').allTextContents()).includes('Art '+size*2));
+  await p.setViewportSize({width:1880,height:970});
+  await p.waitForFunction(n=>document.querySelectorAll('.ca-card').length===n,size);
+  assert.equal(await p.locator('.ca-name').first().textContent(),'Art '+size*2);
+  // A full playlist and the same library area as a 110% zoom desktop.
+  for(let i=0;i<10;i++)await p.locator('.ca-enqueue').nth(i).click();
+  await p.setViewportSize({width:1665,height:847});
+  await p.waitForFunction(()=>document.querySelectorAll('.ca-card').length===24);
+  assert.equal(await check(),24);
+  assert.equal(await p.locator('.ca-card').evaluateAll(cards=>new Set(cards.map(c=>c.offsetTop)).size),3);
 });

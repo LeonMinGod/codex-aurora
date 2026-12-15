@@ -306,7 +306,7 @@ export function createUI(actions, signal, catalog, shelf) {
   rules.append(locale,el('strong','','播放与外观'),advanced,report,missingList);
   shortcuts.append(el('strong','','快捷键'),hotkeys);
   extras.append(rules,shortcuts,previewHint);
-  const web=networkMedia({el,button},actions,signal);
+  const web=networkMedia({el,button,icon},actions,signal);
   const sectionName=el('strong','','正在使用');
   const launchHud=button('pin','打开悬浮播放器',actions.openHud,'悬浮播放');
   const playerTitle=el('div','codex-aurora-row ca-player-title');

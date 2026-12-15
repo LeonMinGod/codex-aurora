@@ -41,7 +41,7 @@ namespace CodexAurora {
         CoreWebView2DevToolsProtocolEventReceiver receiver;
         bool disposed, ready, casting, escape;
         string error, frame, host;
-        int generation;
+        int generation, blocked;
 
         internal WebGuest(Func<IntPtr> owner, string folder = null) {
             this.owner = owner;
@@ -67,7 +67,7 @@ namespace CodexAurora {
                 uri.Scheme == Uri.UriSchemeHttps && uri.IsDefaultPort && uri.UserInfo.Length == 0 && uri.Host.Length > 0;
         }
 
-        async Task Open(string url) {
+        async Task Open(string url, bool muted) {
             Close();
             int id = generation;
             WebRuntime.Configure(folder);
@@ -83,7 +83,7 @@ namespace CodexAurora {
                 if (e.VirtualKey == 27 && e.KeyEventKind == CoreWebView2KeyEventKind.KeyDown) escape = true;
             };
             view = controller.CoreWebView2;
-            view.IsMuted = true;
+            view.IsMuted = muted;
             var settings = view.Settings;
             settings.AreHostObjectsAllowed = false;
             settings.IsWebMessageEnabled = false;
@@ -92,21 +92,43 @@ namespace CodexAurora {
             settings.AreDefaultScriptDialogsEnabled = false;
             settings.IsPasswordAutosaveEnabled = false;
             settings.IsGeneralAutofillEnabled = false;
+            // A click can open a pop-under and also navigate the opener. Never
+            // promote a new window to a navigation of the playing document.
             view.NewWindowRequested += (s,e) => {
                 e.Handled = true;
-                if (e.IsUserInitiated && Allowed(e.Uri)) ((CoreWebView2)s).Navigate(e.Uri);
+                if (id == generation) blocked++;
             };
             view.PermissionRequested += (s,e) => e.State = CoreWebView2PermissionState.Deny;
             view.DownloadStarting += (s,e) => e.Cancel = true;
             view.LaunchingExternalUriScheme += (s,e) => e.Cancel = true;
-            view.NavigationStarting += (s,e) => { if (!Allowed(e.Uri)) e.Cancel = true; };
+            // Limit top-level changes to the original HTTPS origin. This does
+            // not filter subframes, video segments or third-party CDNs.
+            var origin = new Uri(url).IdnHost;
+            ulong navigating = 0, document = 0;
+            view.NavigationStarting += (s,e) => {
+                if (id != generation) { e.Cancel = true; return; }
+                if (!Allowed(e.Uri) || !String.Equals(origin,new Uri(e.Uri).IdnHost,StringComparison.OrdinalIgnoreCase)) {
+                    e.Cancel = true;
+                    blocked++;
+                    if (!ready && e.IsRedirected) error = "redirect";
+                    return;
+                }
+                navigating = e.NavigationId;
+            };
+            view.ContentLoading += (s,e) => {
+                if (id == generation && !e.IsErrorPage && e.NavigationId == navigating) document = e.NavigationId;
+            };
+            view.DOMContentLoaded += (s,e) => {
+                // Display a valid document without waiting for slow ads and images.
+                if (id == generation && document != 0 && e.NavigationId == document) ready = true;
+            };
             view.SourceChanged += (s,e) => {
                 if (id != generation) return;
                 var source = ((CoreWebView2)s).Source;
                 host = Allowed(source) ? new Uri(source).IdnHost : null;
             };
             view.NavigationCompleted += (s,e) => {
-                if (id != generation) return;
+                if (id != generation || e.NavigationId != navigating || error != null) return;
                 if (e.IsSuccess) ready = true;
                 else if (e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled) error = "navigation";
             };
@@ -165,7 +187,7 @@ namespace CodexAurora {
             if (c.width <= 0 || c.height <= 0 || (c.mode != "wall" && c.mode != "dock" && c.mode != "full")) return null;
             if (c.op == "open") {
                 if (!Allowed(c.url) || c.mode != "dock") return new { error = "navigation" };
-                await Open(c.url);
+                await Open(c.url,c.muted);
             }
             if (view == null || error != null || surface.IsDisposed) return new { error = error ?? "closed" };
             switch (c.op) {
@@ -186,7 +208,7 @@ namespace CodexAurora {
                 else await view.CallDevToolsProtocolMethodAsync("Page.stopScreencast","{}");
                 if (disposed) return null;
             }
-            var state = new { ready, escape, host, back = view.CanGoBack, forward = view.CanGoForward, frame = wall ? frame : null };
+            var state = new { ready, escape, host, blocked, back = view.CanGoBack, forward = view.CanGoForward, frame = wall ? frame : null };
             escape = false;
             frame = null;
             return state;
@@ -201,6 +223,7 @@ namespace CodexAurora {
             controller = null;
             surface = null;
             view = null;
+            blocked = 0;
             casting = ready = escape = false;
             error = frame = host = null;
         }

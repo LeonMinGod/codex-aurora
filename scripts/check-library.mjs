@@ -76,9 +76,10 @@ try {
   assert.ok(count && catalog.rows.some(r=>r.kind==='video' && r.source==='Steam'));
   assert.equal(scans,1);
   const cards=p.locator('.ca-card');
-  assert.equal(await cards.count(),Math.min(count,12));
+  const capacity=Number(await p.locator('.ca-grid').getAttribute('data-page-size'));
+  assert.equal(await cards.count(),Math.min(count,capacity));
   let posters=0;
-  for(let page=0;page<Math.ceil(count/12);page++) {
+  for(let page=0;page<Math.ceil(count/capacity);page++) {
     step='poster page '+(page+1);
     const ids=await cards.evaluateAll(nodes=>nodes.map(n=>n.dataset.id));
     const expected=catalog.rows.filter(row=>ids.includes(row.id)&&row.poster).length;
@@ -88,7 +89,7 @@ try {
       await Promise.all(imgs.map(img=>img.decode()));
       return imgs.filter(i=>i.naturalWidth>0 && i.src.startsWith('blob:')).length;
     });
-    if(page+1<Math.ceil(count/12)) await p.getByTitle('下一页',{exact:true}).click();
+    if(page+1<Math.ceil(count/capacity)) await p.getByTitle('下一页',{exact:true}).click();
   }
   console.log('loaded',count,'resources,',posters,'decoded posters,',catalog.groups.length,'groups, largest batch',largest);
   for(const source of ['Aurora','Steam']) {

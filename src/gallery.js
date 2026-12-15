@@ -118,16 +118,63 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
   meta.append(counter,stat,sort,clearRecent,star,replace,rename,renameBox,remove);
   const grid = el('div','ca-grid');
   const pagination = el('div','ca-pager');
-  const prev = button('prev','上一页',()=>{ page--; paint(); });
-  const pageText = el('span');
-  const next = button('next','下一页',()=>{ page++; paint(); });
+  const prev = button('prev','上一页',()=>goTo(page-1));
+  const pageText = el('span','ca-pages');
+  const next = button('next','下一页',()=>goTo(page+1));
   pagination.append(prev,pageText,next);
   root.append(tabs,bar,meta,grid,pagination);
   const busy=el('div','ca-empty','正在读取本机媒体库…');
   busy.setAttribute('role','status');
   busy.hidden=true;
   root.append(busy);
-  const batch = 12;
+  const batch = 12; // Transport limit, independent of the number of tiles on screen.
+  // Keep the requested item as the anchor across successive resize events.
+  let pageSize=1, anchor=0;
+  function goTo(index){
+    anchor=index*pageSize;
+    paint();
+  }
+  const resize=new ResizeObserver(()=>{if(open && !grid.hidden) paint();});
+  function paginate(){
+    const w=grid.clientWidth,h=grid.clientHeight;
+    if(w && h){
+      const style=getComputedStyle(grid);
+      const columns=style.gridTemplateColumns.split(' ');
+      const gap=parseFloat(style.rowGap);
+      const targetHeight=parseFloat(columns[0])*.86+24;
+      const lines=Math.max(1,Math.round((h+gap)/(targetHeight+gap)));
+      pageSize=columns.length*lines;
+      grid.style.gridAutoRows=(h+gap)/lines-gap+'px';
+      grid.dataset.pageSize=String(pageSize);
+    }
+    const pages=Math.max(1,Math.ceil(rows.length/pageSize));
+    anchor=Math.max(0,Math.min(rows.length-1,anchor));
+    page=Math.floor(anchor/pageSize);
+    // Keep a stable footer height so the last row cannot toggle the pager on/off.
+    pagination.style.visibility=pages===1?'hidden':'';
+    prev.disabled=!page;
+    next.disabled=page===pages-1;
+    const compact=w<360;
+    const key=[page,pages,compact].join('/');
+    if(pageText.dataset.range===key)return;
+    pageText.dataset.range=key;
+    pageText.replaceChildren();
+    const start=Math.max(0,Math.min(page-1,pages-3));
+    const numbers=new Set([start,start+1,start+2]);
+    if(!compact){numbers.add(0);numbers.add(pages-1);}
+    let last=-1;
+    for(const i of [...numbers].sort((a,b)=>a-b)){
+      if(i>=pages)break;
+      if(i>last+1 && last>=0)pageText.append(el('span','','…'));
+      const b=el('button','codex-aurora-btn',String(i+1));
+      b.type='button';
+      b.setAttribute('aria-label','第 '+(i+1)+' 页');
+      if(page===i)b.setAttribute('aria-current','page');
+      b.onclick=()=>goTo(i);
+      pageText.append(b);
+      last=i;
+    }
+  }
   const samples = new Map();
   let local=[], selected, rows=[], page=0, open=false, urls=new Map(), queued=[], displayed=[], posterLoad;
   function clear() {
@@ -157,7 +204,12 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
     if(tag)tag.before(img);else tile.prepend(img);
   }
   async function loadPosters(tiles,controller,owned) {
-    if (!tiles.size) return;
+    const entries=[...tiles];
+    for(let i=0;i<entries.length&&!controller.signal.aborted;i+=batch){
+      await loadBatch(new Map(entries.slice(i,i+batch)),controller,owned);
+    }
+  }
+  async function loadBatch(tiles,controller,owned){
     try {
       const files=await catalog.bridge.posters([...tiles.keys()],controller.signal);
       if (controller.signal.aborted || !open) return;
@@ -250,9 +302,7 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
       else if(samples.has(item))copyFrame(item);
     }
     requestFrames([...stripSlots.keys()].filter(item=>!displayed.includes(item)&&!stripSlots.get(item).querySelector('canvas')),controller);
-    for(let i=0;i<pending.length&&!controller.signal.aborted;i+=batch){
-      await loadPosters(new Map(pending.slice(i,i+batch)),controller,stripUrls);
-    }
+    await loadPosters(new Map(pending),controller,stripUrls);
   }
   function needsFrame(item) {
     return item.kind==='video' && !item.poster && (item.open || !item.stream) && !samples.has(item)
@@ -260,12 +310,6 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
   }
   function paint() {
     if (!open) return;
-    const pages = Math.max(1, Math.ceil(rows.length / batch));
-    page = Math.min(pages-1, Math.max(0,page));
-    pageText.textContent = (page+1) + ' / ' + pages;
-    pagination.hidden = pages===1;
-    prev.disabled = !page;
-    next.disabled = page===pages-1;
     counter.textContent = rows.length + ' 项';
     stat.textContent = (catalog.groups.length + shelf.groups.size) + ' 个播放列表';
     star.hidden=replace.hidden=rename.hidden=remove.hidden=!group.value.startsWith('mine-');
@@ -278,6 +322,8 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
     play.disabled = !rows.length;
     rotate.hidden=!(group.value.startsWith('mine-')||group.value.startsWith('list-'));
     rotate.disabled=rows.length<2;
+    if(grid.hidden)return;
+    paginate();
     if (!rows.length) {
       clear();
       const tip = find.value || group.value !== 'all' ? '没有匹配的壁纸，请更换筛选条件。' :
@@ -287,7 +333,7 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
       grid.append(el('div','ca-empty',tip));
       return;
     }
-    const visible = rows.slice(page*batch, (page+1)*batch);
+    const visible = rows.slice(page*pageSize, (page+1)*pageSize);
     if (visible.length === displayed.length && visible.every((item,i) => item === displayed[i])) {
       syncCards();
       return;
@@ -323,7 +369,7 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
           const i=rows.indexOf(item), j=i+delta;
           if (!rows[j]) return;
           [rows[i],rows[j]]=[rows[j],rows[i]];
-          page=Math.floor(j/batch);
+          anchor=j;
           actions.reorder(rows);
         });
         moves.append(move);
@@ -353,7 +399,7 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
   }
   function syncCards() {
     const ids = new Set(queued.map(i=>i.id));
-    let pos=page*batch;
+    let pos=page*pageSize;
     for (const card of grid.children) {
       const id=card.dataset.id;
       card.querySelector('.ca-apply').setAttribute('aria-pressed',String(id===selected?.id));
@@ -406,7 +452,7 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
     if(['video','image'].includes(filter)) pool=pool.filter(x=>x.kind===filter);
     const term=find.value.trim().toLocaleLowerCase();
     rows=pool.filter(x=>x.file.name.toLocaleLowerCase().includes(term) || x.original?.toLocaleLowerCase().includes(term));
-    if (reset) page=0;
+    if (reset) anchor=0;
     paint();
   }
   find.addEventListener('input',refresh);
@@ -429,11 +475,12 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
     root, groups, tabs,
     loading(on) {
       busy.hidden=!on;
-      grid.hidden=on;
+      grid.hidden=pagination.hidden=on;
+      if(!on)paint();
       root.setAttribute('aria-busy',String(on));
     },
     sample,covers,
-    visible(value) { open=value; if (open) paint(); else { disarm(); clear();clearStrip(); } },
+    visible(value) { open=value; if (open) { resize.observe(grid); paint(); } else { resize.disconnect(); disarm(); clear();clearStrip(); } },
     update(imported, queue, current) {
       local=[...imported]; queued=queue; selected=current;
       for (const item of samples.keys()) if (!local.includes(item) && !catalog.index.has(item.id)) samples.delete(item);

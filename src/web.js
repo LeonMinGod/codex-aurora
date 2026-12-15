@@ -10,7 +10,7 @@ export function webTarget(text) {
   return {kind:'external',src:url.href};
 }
 
-export function networkMedia({el,button},actions,signal) {
+export function networkMedia({el,button,icon},actions,signal) {
   const root=el('div','ca-browser');
   const form=el('form','ca-address');
   const address=el('input');
@@ -26,6 +26,8 @@ export function networkMedia({el,button},actions,signal) {
   const dock=el('div','ca-web-dock');
   const hint=actions.guest?'普通网页由独立的 WebView2 打开。仅在设为背景后，网页画面才会传入 Codex。':'仅支持 HTTPS 视频和图片直链。普通网页请在外部浏览器打开。';
   const note=el('p','ca-hint',hint);
+  const cancel=button('close','取消网页加载',()=>cancelPending(),'取消加载');
+  cancel.hidden=true;
   const tools=el('div','ca-tools');
   const apply=button('eye','设为背景',()=>{if(guest)shared=true;actions.close();place(false);},'设为背景');
   const full=button('grid','媒体全屏交互',()=>interact(),'全屏交互');
@@ -36,26 +38,36 @@ export function networkMedia({el,button},actions,signal) {
   const hud=button('pin','直链悬浮播放',actions.openHud,'悬浮播放');
   const previous=button('prev','网页后退',()=>guest.command('back'));
   const next=button('next','网页前进',()=>guest.command('forward'));
-  const sound=button('mute','网页静音',()=>{
-    sound.setAttribute('aria-pressed',String(guest.command('mute')));
+  const sound=button('sound','网页静音',()=>{
+    store.muted=guest.command('mute');
+    showSound();
+    save();
   },'网页静音');
+  function showSound(){
+    const label=store.muted?'开启网页声音':'网页静音';
+    sound.title=label;
+    sound.setAttribute('aria-label',label);
+    sound.setAttribute('aria-pressed',String(store.muted));
+    sound.replaceChildren(icon(store.muted?'mute':'sound'),label);
+  }
   const site=el('b','ca-guest-host');
   site.hidden=true;
   tools.append(site,previous,next,reload,sound,apply,full,hud,exit);
   const links=el('div','ca-web-links');
   const saved=el('div'),history=el('div');
   links.append(saved,history);
-  root.append(form,note,resume,tools,dock,links);
+  root.append(form,note,cancel,resume,tools,dock,links);
   let guest,opening,shared=false;
   let player,target,live,pending,active=false,interactive=false;
   const back=button('close','退出全屏交互',()=>interact(false),'返回会话 · Esc');
   back.classList.add('codex-aurora-ui','codex-aurora-back');
   back.hidden=true;document.body.append(back);
   const key='codex-aurora.web.v1';
-  const store={favorites:[],history:[],starred:[],titles:{}};
+  const store={favorites:[],history:[],starred:[],titles:{},muted:false};
   let playRequest;
   try {
     const raw=JSON.parse(localStorage.getItem(key));
+    store.muted=raw?.muted===true;
     for(const field of ['favorites','history']) if(Array.isArray(raw?.[field]))
       store[field]=raw[field].filter(s=>typeof s==='string'&&webTarget(s)).slice(0,field==='history'?30:200);
     for (const url of store.favorites) {
@@ -162,7 +174,7 @@ export function networkMedia({el,button},actions,signal) {
     if(node.tagName==='VIDEO'){node.pause();node.load();}
   }
   function cancelPending(){
-    if(opening){opening.close();opening=null;note.textContent=hint;}
+    if(opening){opening.close();opening=null;cancel.hidden=true;note.textContent=hint;}
     if(!pending)return;
     release(pending);
     pending=null;
@@ -172,7 +184,7 @@ export function networkMedia({el,button},actions,signal) {
     cancelPending();
     if(guest){
       guest.close();guest=null;shared=false;
-      site.textContent='';site.hidden=true;
+      site.textContent='';site.hidden=true;delete site.dataset.blocked;
       note.textContent=hint;
     }
     if(interactive)interact(false);
@@ -193,18 +205,19 @@ export function networkMedia({el,button},actions,signal) {
     if(guest)stop();
     if(!root.closest('[open]') || root.hidden)actions.openBrowser();
     const canvas=el('canvas');
-    note.textContent='正在启动独立网页视图…';
+    cancel.hidden=false;
+    note.textContent='正在打开网页…';
     const session=opening=browse(actions.guest,url,dock,canvas,result=>{
       if(opening===session && result.ready){
-        opening=null;
+        opening=null;cancel.hidden=true;
         if(active)stop(true);
         guest=session;target=url;active=true;
         player=el('div','ca-web-player');
         player.append(canvas);
         resume.hidden=hud.hidden=true;
         previous.hidden=next.hidden=sound.hidden=tools.hidden=dock.hidden=false;
-        sound.setAttribute('aria-pressed','true');
-        note.textContent='网页默认静音。设为背景会将当前网页画面传入 Codex，请避免显示隐私信息。';
+        showSound();
+        note.textContent='设为背景会将网页画面传入 Codex，请避免显示隐私信息。';
         actions.web(true);
         place(true);
       }
@@ -212,6 +225,10 @@ export function networkMedia({el,button},actions,signal) {
       if(result.host && result.host!==site.textContent){
         site.textContent=result.host;
         site.hidden=false;
+      }
+      if(result.blocked && !site.dataset.blocked){
+        site.dataset.blocked='true';
+        note.textContent='已拦截弹窗或跨站跳转。设为背景会将网页画面传入 Codex。';
       }
       previous.disabled=!result.back;
       next.disabled=!result.forward;
@@ -221,9 +238,11 @@ export function networkMedia({el,button},actions,signal) {
       if(opening===session)cancelPending();
       else if(guest===session)stop();
       else return;
-      if(error==='runtime')note.textContent='未找到 WebView2 运行时，请安装后重试。';
+      if(error==='timeout')note.textContent='网页加载超时，请检查连接或更换地址。';
+      else if(error==='redirect')note.textContent='已拦截跨站重定向。请直接输入目标网站的地址。';
+      else if(error==='runtime')note.textContent='未找到 WebView2 运行时，请安装后重试。';
       else note.textContent=error==='navigation'?'网页加载失败，请检查地址和网络。':'网页视图启动或传输失败，请检查启动器与 WebView2 运行时。';
-    });
+    },store.muted);
   }
   function open(text){
     cancelPending();

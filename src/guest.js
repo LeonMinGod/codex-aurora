@@ -18,8 +18,9 @@ function viewport(dock,mode) {
 
 // One outstanding request, one decoded frame. No URL or page script comes back
 // from the guest, and no frame enters the document during interactive browsing.
-export function browse(send,url,dock,canvas,onState,onError) {
-  let timer,busy=false,closed=false,mode='dock',muted=true,revision=0;
+export function browse(send,url,dock,canvas,onState,onError,muted) {
+  let timer,busy=false,closed=false,mode='dock',revision=0;
+  const deadline=setTimeout(()=>onError('timeout'),20000);
   const queue=[{op:'open',url}];
   function schedule(delay=0) {
     if(closed || busy)return;
@@ -33,6 +34,7 @@ export function browse(send,url,dock,canvas,onState,onError) {
       const reply=await send({...queue.shift()||{op:'poll'},mode,muted,...viewport(dock,mode)});
       if(closed)return;
       if(reply.error){onError(reply.error);return;}
+      if(reply.ready)clearTimeout(deadline);
       onState(reply);
       if(!closed && version===revision && mode==='wall' && reply.frame){
         const data=Uint8Array.fromBase64(reply.frame);
@@ -68,6 +70,7 @@ export function browse(send,url,dock,canvas,onState,onError) {
     },
     close(){
       closed=true;
+      clearTimeout(deadline);
       clearTimeout(timer);
       window.removeEventListener('scroll',layout,true);
       window.removeEventListener('resize',layout);
