@@ -159,7 +159,7 @@ namespace CodexAurora {
                 case "decode-1": case "decode-2": case "decode-3": case "decode-4":
                     Status = "解码失败，请检查媒体格式和文件状态。"; break;
                 case "autoplay-muted": soundBlocked = true; break;
-                case "playing-muted": Status = soundBlocked ? "系统限制有声自动播放，已静音播放。" : "视频正在静音播放。"; break;
+                case "playing-muted": Status = soundBlocked ? "视频已静音启动，点击 Codex 可恢复声音。" : "视频正在静音播放。"; break;
                 case "audio-adjusted": case "playing": soundBlocked = false; Status = "视频正在播放。"; break;
                 case "hold-user": case "hold-blur": case "hold-minimized": case "paused":
                     Status = hold == "hold-minimized" ? "Codex 已最小化，播放暂停中。" :

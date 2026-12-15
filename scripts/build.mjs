@@ -10,9 +10,11 @@ import { makeIcon } from './icon.mjs';
 
 process.chdir(fileURLToPath(new URL('../', import.meta.url)));
 await mkdir('dist', { recursive: true });
+if (process.platform === 'win32') await makeIcon();
 await build({
+  alias: { 'aurora-logo': resolve(process.platform === 'win32' ? 'dist/Aurora.png' : 'src/aurora.png') },
   entryPoints: ['src/index.js'], target: 'chrome120', bundle: true, format: 'iife',
-  globalName: 'Aurora', platform: 'browser', loader: { '.css': 'text', '.svg':'dataurl' }, charset: 'utf8',
+  globalName: 'Aurora', platform: 'browser', loader: { '.css': 'text', '.png':'dataurl' }, charset: 'utf8',
   outfile: 'dist/Aurora.js', minify: true
 });
 await writePreview();
@@ -29,7 +31,6 @@ if (process.platform !== 'win32') {
   const executable = join(dir, 'Codex Aurora.exe');
   await mkdir(dir, { recursive:true });
   const framework = join(process.env.SystemRoot, 'Microsoft.NET', 'Framework64', 'v4.0.30319');
-  await makeIcon();
   run(join(framework, 'csc.exe'), [
     '/nologo', '/target:winexe', '/optimize+', '/platform:x64', '/codepage:65001',
     '/out:' + executable, '/win32icon:' + resolve('dist/Aurora.ico'), '/resource:' + resolve('dist/Aurora.js') + ',Aurora.js',

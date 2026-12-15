@@ -1461,3 +1461,27 @@ test('v0510 one group button keeps the library open and uses the queue interval'
     assert.equal(await current(),seconds?'午':'晨');
   }
 });
+
+test('v0511 workspace entry and library share a transparent pink PNG illustration', async t=>{
+  const p=await launch(t);
+  const logo=p.locator('.codex-aurora-launch .ca-logo');
+  const artwork=await logo.evaluate(async img=>{
+    await img.decode();
+    const c=document.createElement('canvas');
+    c.width=c.height=32;
+    const g=c.getContext('2d');
+    g.drawImage(img,0,0,32,32);
+    const data=g.getImageData(0,0,32,32).data;
+    let pink=0;
+    for(let i=0;i<data.length;i+=4){
+      const [r,g,b,a]=data.subarray(i,i+4);
+      if(a>200 && r>g+15 && r>b+10 && b>g)pink++;
+    }
+    return {png:img.src.startsWith('data:image/png;base64,'),alpha:data[3],pink,
+      shared:img.src===document.querySelector('.codex-aurora-mark .ca-logo').src};
+  });
+  assert.equal(artwork.png,true);
+  assert.equal(artwork.shared,true);
+  assert.equal(artwork.alpha,0);
+  assert.ok(artwork.pink>300);
+});

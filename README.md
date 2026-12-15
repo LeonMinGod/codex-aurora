@@ -1,4 +1,4 @@
-# Codex Aurora · 极光炫影 0.5.10
+# Codex Aurora · 极光炫影 0.5.11
 
 Windows x64 的独立动态背景工具。支持 Microsoft Store 版 Codex，便携版无需另装 Node、浏览器插件或桌面扩展。
 
@@ -6,7 +6,7 @@ Windows x64 的独立动态背景工具。支持 Microsoft Store 版 Codex，便
 
 1. 解压便携包。如果其他版本的 Aurora 还在运行，先从系统托盘退出它，否则新版会弹窗提示「另一个版本正在运行」并且不会启动。无需安装 Codex Tweaks。
 2. 双击 `Codex Aurora.exe`。未运行 Codex 时会自动启动。已有 Codex 在运行时，先保存工作，再从托盘完全退出 Codex。启动器会等待它正常退出并自动启动连接，也可点「取消等待」。
-3. 启动器的状态卡显示连接和播放情况。拖动顶部可移动窗口，右上角「−」收起到托盘，「×」退出启动器。启动时仅尝试恢复上次启用的壁纸。点 Codex 右下角的「极光炫影」或按 Alt+A，才会打开主工作区并加载完整媒体库。启动器每 2 秒检查状态，主窗口重载后会重新连接。主动退出本次启动的 Codex 后，点击「启动并连接」才会再次启动。
+3. 粉色启动器显示连接和播放情况。拖动顶部可移动窗口，右上角「−」收起到托盘，「×」退出启动器。启动时仅尝试恢复上次启用的壁纸。点 Codex 右下角的「极光炫影」或按 Alt+A，才会打开主工作区并加载完整媒体库。启动器每 2 秒检查状态，主窗口重载后会重新连接。主动退出本次启动的 Codex 后，点击「启动并连接」才会再次启动。
 4. 点封面应用单张壁纸并停止轮播，点加号把素材加入队首，点勾号移出队列。「播放这组」用当前筛选结果替换队列，从第一项开始，沿用当前间隔和暂停状态，媒体库保持打开。点「预览」后按 Esc 回到壁纸库。点「返回会话」、切换会话或按 Esc 回到聊天，原有草稿保留。
 5. 在启动器点「停用增强」可移除入口和播放器。退出 Aurora 会尝试恢复外观。完全退出 Codex 后，本次启动的调试接口才会关闭。
 
@@ -70,7 +70,7 @@ Windows x64 的独立动态背景工具。支持 Microsoft Store 版 Codex，便
 
 ## 开发
 
-Windows x64，Node.js 22 或更高版本，Windows PowerShell，.NET Framework 4.8。构建 Windows 版前准备 NuGet 包 Microsoft.Web.WebView2 1.0.3719.77，默认从当前用户的 NuGet 包缓存读取，也可将 WEBVIEW2_SDK_DIR 指向该版本的解包根目录。启动器内嵌托管组件和 x64 加载器，首次打开网页时将加载器写入本机版本目录。运行 `npm ci --ignore-scripts`、`npm run build`、`npm test`。浏览器测试使用本机 Chrome 或 Edge，可用 CHROME_PATH 指定 Chromium 可执行文件。构建会在 dist 下的 v0.5.10 目录生成启动器与便携包，并更新顶层便携包和离线预览。离线预览使用模拟窗口，不会读取本机 AGY 或 Steam 库。可选运行 `scripts/Use-Desktop.ps1` 更新指向本项目历史版本的已有桌面快捷方式，旧链接会备份进 dist。
+Windows x64，Node.js 22 或更高版本，Windows PowerShell，.NET Framework 4.8。构建 Windows 版前准备 NuGet 包 Microsoft.Web.WebView2 1.0.3719.77，默认从当前用户的 NuGet 包缓存读取，也可将 WEBVIEW2_SDK_DIR 指向该版本的解包根目录。启动器内嵌托管组件和 x64 加载器，首次打开网页时将加载器写入本机版本目录。运行 `npm ci --ignore-scripts`、`npm run build`、`npm test`。浏览器测试使用本机 Chrome 或 Edge，可用 CHROME_PATH 指定 Chromium 可执行文件。构建会在 dist 下的 v0.5.11 目录生成启动器与便携包，并更新顶层便携包和离线预览。离线预览使用模拟窗口，不会读取本机 AGY 或 Steam 库。可选运行 `scripts/Use-Desktop.ps1` 更新指向本项目历史版本的已有桌面快捷方式，旧链接会备份进 dist。
 
 安装 Chrome 和 WebView2 Runtime 后，可运行 `node scripts/check-webview.mjs`，用离屏测试窗口和内存 HTTPS 页面检查网页交互、切换、画面传输及释放。该测试不连接 Store 客户端。
 
@@ -80,4 +80,4 @@ Windows x64，Node.js 22 或更高版本，Windows PowerShell，.NET Framework 4
 
 ## 图标
 
-应用、托盘和工作区入口沿用 [AGY Aurora](https://github.com/LeonMinGod/agy-aurora) 的 `assets/logo.svg`，原作采用 MIT 许可。构建时从同一份矢量源生成 Windows 多尺寸图标。
+桌面快捷方式、启动器、托盘和工作区入口共用一张透明底粉色小猫插画。Windows 构建从 PNG 原图生成 16 至 256 像素共 10 档图标。工作区使用 256 像素版本，避免把大图嵌入客户端。

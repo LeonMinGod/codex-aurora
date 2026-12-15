@@ -3,7 +3,7 @@ import { navigation } from './navigation.js';
 import { gallery } from './gallery.js';
 import { networkMedia } from './web.js';
 import { languages } from './locale.js';
-import logo from './aurora.svg';
+import logo from 'aurora-logo';
 
 const paths = {
   check:'M4 12l5 5L20 6',

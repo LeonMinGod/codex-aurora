@@ -1,4 +1,4 @@
-// Package the original AGY Aurora vector at the pixel sizes used by Explorer and the tray.
+// Use the same transparent raster illustration for Explorer, the tray and the launcher.
 import { chromium } from 'playwright-core';
 import { existsSync } from 'node:fs';
 import { readFile, writeFile } from 'node:fs/promises';
@@ -11,7 +11,7 @@ export async function makeIcon() {
   try {
     const page = await browser.newPage();
     const sizes = [16,20,24,32,40,48,64,96,128,256];
-    const source = 'data:image/svg+xml;base64,' + (await readFile('src/aurora.svg')).toString('base64');
+    const source = 'data:image/png;base64,' + (await readFile('src/aurora.png')).toString('base64');
     const frames = await page.evaluate(async ({source,sizes})=>{
       const logo=new Image();
       logo.src=source;
@@ -19,7 +19,9 @@ export async function makeIcon() {
       return sizes.map(size=>{
         const canvas=document.createElement('canvas');
         canvas.width=canvas.height=size;
-        canvas.getContext('2d').drawImage(logo,0,0,size,size);
+        const ctx=canvas.getContext('2d');
+        ctx.imageSmoothingQuality='high';
+        ctx.drawImage(logo,0,0,size,size);
         return canvas.toDataURL().split(',')[1];
       });
     },{source,sizes});
