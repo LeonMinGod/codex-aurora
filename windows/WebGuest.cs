@@ -121,26 +121,34 @@ namespace CodexAurora {
             view.PermissionRequested += (s,e) => e.State = CoreWebView2PermissionState.Deny;
             view.DownloadStarting += (s,e) => e.Cancel = true;
             view.LaunchingExternalUriScheme += (s,e) => e.Cancel = true;
-            // Limit top-level changes to the original HTTPS origin. This does
-            // not filter subframes, video segments or third-party CDNs.
+            // The current host stays pinned. Allow its canonical www redirect,
+            // deliberate Google result clicks and returning through this view's history.
             var origin = new Uri(url).IdnHost;
-            ulong navigating = 0, document = 0;
+            var destination = origin;
+            ulong navigating = 0;
             view.NavigationStarting += (s,e) => {
                 if (id != generation) { e.Cancel = true; return; }
-                if (!Allowed(e.Uri) || !String.Equals(origin,new Uri(e.Uri).IdnHost,StringComparison.OrdinalIgnoreCase)) {
+                var target = Allowed(e.Uri) ? new Uri(e.Uri).IdnHost : null;
+                var current = e.IsRedirected && e.NavigationId == navigating ? destination : origin;
+                bool alias = e.IsRedirected && (target == "www." + current || current == "www." + target);
+                bool result = origin == "www.google.com" && e.IsUserInitiated && !e.IsRedirected &&
+                    new Uri(view.Source).AbsolutePath == "/search";
+                bool history = !e.IsRedirected && e.NavigationKind == CoreWebView2NavigationKind.BackOrForward;
+                if (target == null || (target != current && !alias && !result && !history)) {
                     e.Cancel = true;
                     blocked++;
                     if (!ready && e.IsRedirected) error = "redirect";
                     return;
                 }
                 navigating = e.NavigationId;
+                destination = target;
             };
             view.ContentLoading += (s,e) => {
-                if (id == generation && !e.IsErrorPage && e.NavigationId == navigating) document = e.NavigationId;
-            };
-            view.DOMContentLoaded += (s,e) => {
-                // Display a valid document without waiting for slow ads and images.
-                if (id == generation && document != 0 && e.NavigationId == document) ready = true;
+                if (id != generation || e.IsErrorPage || e.NavigationId != navigating) return;
+                // Show the committed document as it renders. DOMContentLoaded
+                // waits for deferred scripts even when the page is usable.
+                origin = destination;
+                ready = true;
             };
             view.SourceChanged += (s,e) => {
                 if (id != generation) return;

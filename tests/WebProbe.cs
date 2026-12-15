@@ -19,12 +19,57 @@ namespace CodexAurora {
         }
     }
 
+    // Exercise result clicks, www redirects and history without reaching a
+    // network. All resources, including the search document, are in memory.
+    sealed class SearchGuest : WebGuest {
+        const string Search = "https://www.google.com/search?q=fixture";
+        const string Site = "https://result.invalid/";
+        const string Canonical = "https://www.result.invalid/";
+        CoreWebView2 page;
+        TaskCompletionSource<string> loaded;
+        internal SearchGuest(Form form) : base(()=>form.Handle,Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"qa-web")) {}
+
+        protected override void Navigate(CoreWebView2 view, string url) {
+            page=view;
+            page.AddWebResourceRequestedFilter("*",CoreWebView2WebResourceContext.All);
+            page.WebResourceRequested += (s,e)=>{
+                var target=e.Request.Uri;
+                bool redirect=target==Site;
+                var html=target==Search ? "<a href='"+Site+"'>result</a>" : "<p>test</p>";
+                e.Response=page.Environment.CreateWebResourceResponse(new MemoryStream(Encoding.UTF8.GetBytes(html)),
+                    redirect?301:200,redirect?"Moved Permanently":"OK",redirect?"Location: "+Canonical:"Content-Type: text/html");
+            };
+            page.NavigationCompleted += (s,e)=>loaded.TrySetResult(e.IsSuccess?page.Source:"");
+            base.Navigate(view,url);
+        }
+
+        async Task Expect(string expected) {
+            if(await Task.WhenAny(loaded.Task,Task.Delay(4000))!=loaded.Task || loaded.Task.Result!=expected)
+                throw new InvalidDataException();
+            loaded=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        }
+
+        internal async Task Check() {
+            loaded=new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+            await Request(new GuestRequest {op="open",mode="dock",width=800,height=600,url=Search});
+            await Expect(Search);
+            await page.CallDevToolsProtocolMethodAsync("Runtime.evaluate",
+                "{\"expression\":\"document.querySelector('a').click()\",\"userGesture\":true}");
+            await Expect(Canonical);
+            page.GoBack();
+            await Expect(Search);
+            Console.Error.WriteLine("search result, www and back OK");
+        }
+    }
+
     // In-memory HTTPS fixture. No external navigation, Store process, desktop
     // input or visible native window is involved in this test.
     sealed class FixtureGuest : WebGuest {
         internal int navigations;
         internal bool advancing, restored;
         internal bool clicked, popup, redirected, soundOn, early;
+        readonly System.Diagnostics.Stopwatch timing = new System.Diagnostics.Stopwatch();
+        long firstDock=-1, parsed=-1;
         bool dock, full, hidden, simulatedBlur;
         CoreWebView2 fixture;
         Form overlay;
@@ -35,6 +80,7 @@ namespace CodexAurora {
                 if(!overlay.Visible) { if(full) hidden=true; return; }
                 if(overlay.Bounds == new Rectangle(owner.Left,owner.Top+72,1280,648)) full=true;
                 else if(owner.Bounds.Contains(overlay.Bounds) && overlay.Width>200 && overlay.Height>100) {
+                    if(!dock)firstDock=timing.ElapsedMilliseconds;
                     dock=true;
                     if(navigations==0)early=true;
                     if(hidden && !checkingReturn && fixture!=null) CheckReturn();
@@ -60,7 +106,7 @@ namespace CodexAurora {
                 main{margin:65px 0 0 12%;width:55vw;height:46vh;overflow:hidden;transform:translateZ(0)}
                 video{width:100%;height:100%;object-fit:contain;max-width:640px}
                 aside{position:fixed;inset:0 0 0 75%;background:#00ff00;z-index:2147483647}</style>
-                <main><video autoplay loop muted playsinline controls></video></main><aside></aside><img src='/slow'>
+                <main><video autoplay loop muted playsinline controls></video></main><aside></aside><img src='/slow'><script defer src='/late'></script>
                 <button onclick='window.beforeAd=ticks;this.remove();window.open(&quot;https://popup.invalid/&quot;);location.assign(&quot;https://redirect.invalid/&quot;)'>test</button>
                 <script>const v=document.querySelector('video');let ticks=0,blurPaused=false;
                 window.addEventListener('blur',()=>{if(!v.paused){v.pause();blurPaused=true}});
@@ -75,6 +121,13 @@ namespace CodexAurora {
                 if(e.Uri=="https://redirect.invalid/") redirected=e.Cancel;
             };
             page.WebResourceRequested += async (s,e) => {
+                if(e.Request.Uri==origin+"late") {
+                    using(var deferral=e.GetDeferral()) {
+                        await Task.Delay(1200);
+                        e.Response=page.Environment.CreateWebResourceResponse(new MemoryStream(),200,"OK","Content-Type: application/javascript");
+                    }
+                    return;
+                }
                 if(e.Request.Uri==origin+"slow") {
                     using(var deferral=e.GetDeferral()) {
                         await Task.Delay(1800);
@@ -90,6 +143,7 @@ namespace CodexAurora {
             page.NavigationCompleted += (s,e) => { if(e.IsSuccess)navigations++; };
             page.DOMContentLoaded += async (s,e) => {
                 if(page.Source!=origin)return;
+                parsed=timing.ElapsedMilliseconds;
                 await Task.Delay(300);
                 await page.CallDevToolsProtocolMethodAsync("Runtime.evaluate",
                     "{\"expression\":\"document.querySelector('button').click()\",\"userGesture\":true}");
@@ -106,6 +160,7 @@ namespace CodexAurora {
                 advancing = advancing && simulatedBlur &&
                     await page.ExecuteScriptAsync("blurPaused && !v.paused && document.visibilityState==='visible'")=="true";
             };
+            timing.Start();
             base.Navigate(page,url);
         }
 
@@ -128,8 +183,11 @@ namespace CodexAurora {
                         }
                         Console.Error.WriteLine("early={0} soundOn={1} popup={2} redirect={3} same={4} resumed={5}",
                             guest.early,guest.soundOn,guest.popup,guest.redirected,guest.clicked,guest.advancing);
+                        Console.Error.WriteLine("dock={0}ms parsed={1}ms",guest.firstDock,guest.parsed);
+                        if(guest.firstDock<0 || guest.firstDock>=guest.parsed)throw new InvalidDataException();
                         if (!guest.restored || guest.navigations!=1 || !guest.clicked || !guest.advancing || !guest.early ||
                             !guest.soundOn || !guest.popup || !guest.redirected) throw new InvalidDataException();
+                        using(var search=new SearchGuest(form)) await search.Check();
                     } catch (Exception ex) {
                         Console.Error.WriteLine(ex.GetType().Name);
                         Environment.ExitCode = 1;

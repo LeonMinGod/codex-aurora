@@ -10,15 +10,46 @@ export function webTarget(text) {
   return {kind:'external',src:url.href};
 }
 
+// Only explicit address-bar submissions may become searches. Never reinterpret
+// stored URLs, local paths or rejected URLs as queries.
+function addressTarget(input,search) {
+  const text=input.trim();
+  if(!text || /^(?:\.{0,2}|~)\/|[\\\u0000-\u001f]/.test(text))return null;
+  if(/^https?:\/\//i.test(text))return webTarget(text.replace(/^http:/i,'https:'));
+  const operator=/^(?:site|filetype|intitle|inurl):/i.test(text);
+  if(!operator){
+    const host=text.split(/[/?#]/,1)[0];
+    if(!/\s/.test(host) && host.includes('@'))return null;
+    if(/^[a-z][\w+.-]*:/i.test(text) && !/^[^:/\s]+\.[^:/\s]+:443(?:[/?#]|$)/.test(text))return null;
+    if(!/\s/.test(text) && (/[.。．]/.test(host) || host.startsWith('['))){
+      const target=webTarget('https://'+text);
+      if(!target)return null;
+      if(new URL(target.src).hostname.split('.').every(Boolean))return target;
+    }
+  }
+  if(!search)return null;
+  const url=new URL('https://www.google.com/search');
+  url.searchParams.set('q',text);
+  return {kind:'external',src:url.href,search:true};
+}
+
 export function networkMedia({el,button,icon},actions,signal) {
   const root=el('div','ca-browser');
   const form=el('form','ca-address');
   const address=el('input');
-  address.type='url';
-  address.placeholder=actions.guest?'HTTPS 网页、视频或图片直链':'HTTPS 视频或图片直链';
+  address.type='text';
+  address.inputMode='search';
+  address.spellcheck=false;
+  address.autocomplete='off';
+  address.placeholder=actions.guest?'输入网址或用 Google 搜索':'HTTPS 视频或图片直链';
   address.setAttribute('aria-label','链接地址');
   const go=button('play','打开链接',()=>open(address.value),'打开');
-  const fav=button('heart','添加书签',()=>remember(address.value,true));
+  const fav=button('heart','添加书签',()=>{
+    const target=addressTarget(address.value,actions.guest);
+    if(!target){note.textContent='请输入有效的 HTTPS 地址。';return;}
+    address.value=target.src;
+    remember(target.src,true);
+  });
   const ext=el('a','ca-link','外部打开 ↗');
   ext.target='_blank';ext.rel='noopener noreferrer';ext.hidden=true;
   form.append(address,go,fav,ext);
@@ -148,7 +179,7 @@ export function networkMedia({el,button,icon},actions,signal) {
   }
   address.addEventListener('input',()=>{
     cancelPending();
-    fav.setAttribute('aria-pressed',String(store.favorites.includes(address.value.trim())));
+    fav.setAttribute('aria-pressed',String(store.favorites.includes(addressTarget(address.value,actions.guest)?.src)));
     ext.hidden=true;
   });
   function remember(text,star=false){
@@ -274,11 +305,11 @@ export function networkMedia({el,button,icon},actions,signal) {
   function open(text){
     cancelPending();
     text=text.trim();
-    const t=webTarget(text);
+    const t=addressTarget(text,actions.guest);
     if(!t){ext.hidden=true;note.textContent='请输入有效的 HTTPS 地址。'; return;}
-    address.value=text;
+    address.value=t.search?text:t.src;
     ext.href=t.src; ext.hidden=false;
-    remember(text);
+    if(!t.search)remember(t.src);
     if(t.kind==='external'){
       if(actions.guest)openPage(t.src);
       else note.textContent='离线预览不提供网页视图。请点「外部打开」，或输入视频、图片直链。';

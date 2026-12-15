@@ -1579,3 +1579,42 @@ test('guest wallpaper fills same-origin frames on late video, follows replacemen
   },'data:video/webm;base64,'+clip.buffer.toString('base64'));
   assert.deepEqual(results,{empty:true,expanded:true,replaced:true,restored:true});
 });
+
+test('address bar opens bare domains on Enter and sends plain text to Google once',async t=>{
+  const p=await desktopWeb(t);
+  const address=p.getByLabel('链接地址');
+  await address.fill(' bilibili.com ');
+  await address.press('Enter');
+  await p.waitForFunction(()=>requests.some(r=>r.op==='open'),null,{timeout:1500});
+  assert.equal(await address.inputValue(),'https://bilibili.com/');
+  await p.getByTitle('添加书签').click();
+  await address.fill('夏夜 音乐 C++ & 100% #1');
+  await p.getByTitle('打开链接').click();
+  await p.waitForFunction(()=>requests.filter(r=>r.op==='open').length===2,null,{timeout:1500});
+  const urls=await p.evaluate(()=>requests.filter(r=>r.op==='open').map(r=>r.url));
+  assert.equal(urls[0],'https://bilibili.com/');
+  const result=new URL(urls[1]);
+  assert.equal(result.origin+result.pathname,'https://www.google.com/search');
+  assert.deepEqual([...result.searchParams],[['q','夏夜 音乐 C++ & 100% #1']]);
+  const store=await p.evaluate(()=>JSON.parse(localStorage.getItem('codex-aurora.web.v1')));
+  assert.deepEqual(store.favorites,[urls[0]]);
+  assert.deepEqual(store.history,[urls[0]]);
+});
+
+test('address bar keeps unsafe URLs and local paths out of search and supports domain bookmarks', async t=>{
+  const p=await desktopWeb(t);
+  const address=p.getByLabel('链接地址');
+  for(const text of ['','javascript:void(0)','file:///example','https://a:b@example.org','https://example.org:8080','C:\\demo\\video','/tmp/demo']){
+    await address.fill(text);
+    await p.getByTitle('打开链接').click();
+  }
+  await address.fill('例子.测试/电影');
+  await p.getByTitle('添加书签').click();
+  assert.equal(await p.evaluate(()=>requests.length),0);
+  const saved=await p.evaluate(()=>JSON.parse(localStorage.getItem('codex-aurora.web.v1'))?.favorites);
+  assert.deepEqual(saved,[new URL('https://例子.测试/电影').href]);
+  await address.fill('example.org:443/play?q=1#top');
+  await address.press('Enter');
+  await p.waitForFunction(()=>requests.length>0,null,{timeout:1500});
+  assert.equal(await p.evaluate(()=>requests[0].url),'https://example.org/play?q=1#top');
+});

@@ -94,7 +94,7 @@ try {
  await p.getByLabel('链接地址').fill('https://aurora-fixture.invalid/');
  await p.getByTitle('打开链接').click();
  await p.waitForSelector('.ca-web-player');
- await p.waitForTimeout(1000);
+ await p.waitForTimeout(2300);
  await p.getByTitle('媒体全屏交互').click();
  await p.waitForTimeout(350);
  assert.equal(mode,'full');

@@ -19,7 +19,7 @@ function viewport(dock,mode) {
 // One outstanding request, one decoded frame. No URL or page script comes back
 // from the guest, and no frame enters the document during interactive browsing.
 export function browse(send,url,dock,canvas,onState,onError,muted) {
-  let timer,busy=false,closed=false,mode='dock',revision=0;
+  let timer,busy=false,closed=false,mode='dock',revision=0,ready=false;
   const deadline=setTimeout(()=>onError('timeout'),20000);
   const queue=[{op:'open',url}];
   const playbackOps=new Set(['toggle','volume','speed','jump','seek','unmute']);
@@ -31,11 +31,15 @@ export function browse(send,url,dock,canvas,onState,onError,muted) {
   async function exchange(){
     busy=true;
     const version=revision;
+    let dockShown=false;
     try{
       const reply=await send({...queue.shift()||{op:'poll'},mode,muted,...viewport(dock,mode)});
       if(closed)return;
       if(reply.error){onError(reply.error);return;}
-      if(reply.ready)clearTimeout(deadline);
+      if(reply.ready && !ready){
+        ready=dockShown=true;
+        clearTimeout(deadline);
+      }
       if(version===revision || !reply.ready)onState(reply);
       if(!closed && version===revision && mode==='wall' && reply.frame){
         const data=Uint8Array.fromBase64(reply.frame);
@@ -51,7 +55,8 @@ export function browse(send,url,dock,canvas,onState,onError,muted) {
       if(!closed)onError('bridge');
     }finally{
       busy=false;
-      schedule(queue.length || version!==revision?0:mode==='wall'?16:90);
+      // The first ready reply reveals the dock. Send its bounds immediately.
+      schedule(dockShown || queue.length || version!==revision?0:mode==='wall'?16:90);
     }
   }
   function layout(){schedule();}
