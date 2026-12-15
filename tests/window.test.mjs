@@ -1618,3 +1618,41 @@ test('address bar keeps unsafe URLs and local paths out of search and supports d
   await p.waitForFunction(()=>requests.length>0,null,{timeout:1500});
   assert.equal(await p.evaluate(()=>requests[0].url),'https://example.org/play?q=1#top');
 });
+
+test('Windows launcher shows the full portrait beside a readable control area',{skip:process.platform!=='win32'},async t=>{
+  const {readFile}=await import('node:fs/promises');
+  const {version}=JSON.parse(await readFile('package.json','utf8'));
+  const p=await browser.newPage();
+  t.after(()=>p.close());
+  const images=await Promise.all(['windows/Afterglow.png',`dist/v${version}/launcher.png`].map(async file=>
+    'data:image/png;base64,'+(await readFile(file)).toString('base64')));
+  const metrics=await p.evaluate(async sources=>{
+    const [art,preview]=await Promise.all(sources.map(async src=>{
+      const img=new Image();
+      img.src=src;
+      await img.decode();
+      return img;
+    }));
+    const canvas=document.createElement('canvas');
+    canvas.width=preview.width;
+    canvas.height=preview.height;
+    const ctx=canvas.getContext('2d');
+    const draw=image=>{
+      ctx.drawImage(image,0,0,canvas.width,canvas.height);
+      return ctx.getImageData(0,0,canvas.width,canvas.height).data;
+    };
+    const a=draw(art),b=draw(preview);
+    let error=0,dark=0,count=0;
+    for(let y=Math.floor(canvas.height*.16);y<canvas.height*.8;y+=3){
+      for(let x=Math.floor(canvas.width*.57);x<canvas.width*.94;x+=3){
+        const i=(y*canvas.width+x)*4;
+        for(let j=0;j<3;j++)error+=Math.abs(a[i+j]-b[i+j]);
+        if(b[(y*canvas.width+canvas.width-x)*4+1]<70)dark++;
+        count++;
+      }
+    }
+    return {error:error/(3*count),dark:dark/count};
+  },images);
+  assert.ok(metrics.error<18,'portrait must remain visible and unobstructed');
+  assert.ok(metrics.dark>.72,'status and button area must have a dark background');
+});

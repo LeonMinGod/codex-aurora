@@ -34,7 +34,7 @@ if (process.platform !== 'win32') {
   run(join(framework, 'csc.exe'), [
     '/nologo', '/target:winexe', '/optimize+', '/platform:x64', '/codepage:65001',
     '/out:' + executable, '/win32icon:' + resolve('dist/Aurora.ico'), '/resource:' + resolve('dist/Aurora.js') + ',Aurora.js',
-    '/resource:' + resolve('dist/Aurora.png') + ',Aurora.png',
+    '/resource:' + resolve('windows/Afterglow.png') + ',Afterglow.png',
     '/reference:System.Net.Http.dll', '/reference:System.Web.Extensions.dll',
     '/reference:System.Management.dll', '/reference:System.Drawing.dll', '/reference:System.Windows.Forms.dll',
     '/resource:' + resolve('windows/GuestMedia.js') + ',GuestMedia.js',
