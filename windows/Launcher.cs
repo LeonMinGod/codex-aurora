@@ -8,7 +8,7 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Codex Aurora")]
 [assembly: AssemblyProduct("Codex Aurora")]
-[assembly: AssemblyVersion("0.5.6.0")]
+[assembly: AssemblyVersion("0.5.7.0")]
 
 namespace CodexAurora {
     sealed class Launcher : Form {
@@ -106,7 +106,7 @@ namespace CodexAurora {
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             using (var file = Assembly.GetExecutingAssembly().GetManifestResourceStream("Aurora.png"))
             using (var image = Image.FromStream(file)) logo = new Bitmap(image);
-            TextAt("C O D E X    A U R O R A    /    0.5.6", 31, 28, 300, 20, 12, Sakura, true);
+            TextAt("C O D E X    A U R O R A    /    0.5.7", 31, 28, 300, 20, 12, Sakura, true);
             TextAt("极光炫影", 28, 52, 300, 50, 32, Color.White, true);
             monitor = TextAt("正在检测 Codex",31,112,424,28,16,Sakura,true);
             status = TextAt("正在检查本机应用状态…",31,151,423,68,15,Color.White,false);

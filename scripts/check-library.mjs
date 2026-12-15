@@ -116,6 +116,8 @@ try {
   const player = await p.locator('body > .codex-aurora-wall video').elementHandle();
   assert.equal(await p.locator('.ca-preview canvas').count(),1);
   assert.ok(player);
+  await p.getByLabel('视频音量',{exact:true}).evaluate(el=>{el.value=12;el.dispatchEvent(new Event('input'));});
+  await p.getByLabel('视频倍速',{exact:true}).selectOption('1.25');
   await player.evaluate(el=>{el.currentTime=el.duration/2;});
   await p.waitForFunction(()=>{const v=document.querySelector('video');return !v.seeking && v.currentTime>=v.duration/2;});
   await p.locator('.ca-card .ca-favorite').first().click();
@@ -131,6 +133,7 @@ try {
   await p.waitForFunction(()=>document.querySelector('video')?.currentTime>.25);
   assert.equal(scans,1);
   assert.equal(resumes,1);
+  assert.deepEqual(await p.locator('.codex-aurora-wall video').evaluate(v=>[v.volume,v.playbackRate]),[.12,1.25]);
   console.log('restored last file before opening the library, no extra full scan');
   await p.locator('.codex-aurora-launch').click();
   await p.waitForFunction(()=>document.querySelectorAll('.ca-card').length>1);
@@ -160,6 +163,7 @@ try {
     await local.getByLabel('筛选壁纸或播放列表').selectOption('linked');
     await local.locator('.ca-apply').click();
     await local.waitForSelector('.codex-aurora-wall img');
+    await local.getByLabel('水平翻转').check();
     for(const source of ['linked','saved']){
       step=source+' restore';
       const before=scans,previous=resumes;
@@ -167,6 +171,8 @@ try {
       await local.reload();
       await attach(local,true,index);
       await local.waitForSelector('.codex-aurora-wall img');
+      const transform=await local.locator('.codex-aurora-stage').evaluate(s=>[s.style.transform,s.style.filter]);
+      assert.deepEqual(transform,source==='linked'?['scaleX(-1)','none']:['none','grayscale(1)']);
       assert.equal(scans,before);
       assert.equal(resumes,previous+(source==='linked'?1:0));
       const selected=await local.evaluate(()=>JSON.parse(localStorage.getItem('codex-aurora.preferences.v1')).selected);
@@ -177,6 +183,8 @@ try {
         await local.locator('.codex-aurora-launch').click();
         await local.waitForSelector('.ca-library[aria-busy=false]');
         await local.locator('input[type=file]').setInputFiles({name:'saved.gif',mimeType:'image/gif',buffer:bytes});
+        assert.equal(await local.getByLabel('水平翻转').isChecked(),false);
+        await local.getByLabel('图像滤镜').selectOption('mono');
         await local.getByTitle('保存到本机，下次自动加载').click();
         await local.waitForSelector('[title="取消本地保存"]');
       }

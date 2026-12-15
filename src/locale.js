@@ -13,6 +13,12 @@ const names={
   '媒体库':'All media','我的收藏':'Favorites','最近播放':'Recent','全部类型':'All types','我的导入':'Imports','本地关联':'Linked',
   '搜索壁纸':'Search wallpapers','播放这组':'Play group','轮播这组':'Rotate group','删除列表':'Delete','重命名':'Rename','保存当前列表':'Update list',
   '正在使用':'Now playing','点击左侧封面应用壁纸':'Select a wallpaper','视频':'Video','图片':'Image','预览':'Preview','开启视频声音':'Unmute','关闭视频声音':'Mute',
+  '音量':'Volume','视频音量':'Video volume','左移一位':'Move left','右移一位':'Move right',
+  '壁纸设置':'Wallpaper settings','重置当前壁纸':'Reset this wallpaper','重置':'Reset',
+  '已记住这张壁纸的设置':'Saved for this wallpaper','使用默认设置':'Using defaults',
+  '仅本次有效，保存本机副本后记住设置':'Save a local copy to keep these settings.',
+  '点击封面上的加号加入播放列表':'Use + on a cover to add it to the playlist.',
+  '水平翻转':'Flip horizontally','图像滤镜':'Filter','原图':'Original','黑白':'Mono','暖调':'Warm','冷调':'Cool','鲜艳':'Vivid','倍速':'Speed',
   '画面布局':'Layout','遮光':'Dim','模糊':'Blur','对齐':'Position','自动':'Auto','铺满':'Cover','完整显示':'Contain','同步双屏':'Diptych','同步三屏':'Triptych','柔光侧翼':'Blurred sides','横向平铺':'Tile across',
   '视频流畅模式':'Smooth video','毛玻璃':'Glass','随机轮播':'Shuffle','失焦暂停':'Pause on blur','最小化时暂停':'Pause when minimized',
   '遵循减少动态':'Reduce motion','多屏只播放一屏':'One active panel','启动恢复上次壁纸':'Resume on startup',
@@ -43,7 +49,7 @@ const names={
 };
 function translation(s){
   if (Object.hasOwn(names,s)) return names[s];
-  return s.replace(/^队列\s*·/,'Queue ·').replace(/^书签 ·/,'Bookmarks ·').replace(/^最近访问 ·/,'History ·')
+  return s.replace(/^播放列表 ·/,'Playlist ·').replace(/^队列\s*·/,'Queue ·').replace(/^书签 ·/,'Bookmarks ·').replace(/^最近访问 ·/,'History ·')
     .replace(/^(\d+) 项$/,'$1 items').replace(/^(\d+) 个播放列表$/,'$1 playlists')
     .replace(/^(\d+) 分钟$/,'$1 min').replace(/^(\d+) 小时$/,'$1 h').replace(/^(\d+) 秒$/,'$1 s')
     .replace(/^源文件缺失 (\d+) 项 · 已跳过 (\d+) 个不支持的项目$/,'Missing $1 · Skipped $2')

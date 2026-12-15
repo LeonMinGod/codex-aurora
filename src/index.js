@@ -1,6 +1,6 @@
 import { createScene } from './scene.js';
 import { createUI } from './ui.js';
-import { clamp, isAuxiliary, mediaKind, nextIndex } from './model.js';
+import { clamp, itemKeys, isAuxiliary, mediaKind, nextIndex } from './model.js';
 import { loadSettings, saveSettings, library } from './storage.js';
 import css from './style.css';
 import { resources } from './gallery.js';
@@ -16,7 +16,24 @@ export function install(rawCatalog) {
   const { signal } = abort;
   const style = document.createElement('style');
   style.textContent = css;
-  const { settings, selected, status } = loadSettings();
+  const { settings, selected, status, profiles=new Map() } = loadSettings();
+  // The existing preferences remain the baseline. Never persist a temporary
+  // import's overrides until the user explicitly saves that file.
+  let webProfile={};
+  function profile(){
+    if(webMode)return webProfile;
+    if(!active)return {};
+    return active.stream || active.saved ? profiles.get(active.id) || {} : active.tuning || {};
+  }
+  function tune(values){
+    if(webMode)webProfile=values;
+    else if(active){
+      if(active.stream || active.saved){
+        if(Object.keys(values).length)profiles.set(active.id,values);
+        else profiles.delete(active.id);
+      }else active.tuning=values;
+    }
+  }
   const reduce = matchMedia('(prefers-reduced-motion: reduce)');
   const keys=shortcuts();
   const state = { ...settings, paused: settings.reduceMotion && reduce.matches, pinned: false, held: false, peek: false };
@@ -81,7 +98,9 @@ export function install(rawCatalog) {
     if (reason !== holdReason) report('hold-' + (reason || 'none'));
     holdReason = reason;
     const paused = reason !== null;
-    const view={...state,paused,muted:state.muted||restoringSound,webMode};
+    const tuning=profile();
+    const view={...state,...tuning,paused,muted:(tuning.muted??state.muted)||restoringSound,webMode,
+      customized:Object.keys(tuning).length>0};
     scene.update(state.enabled && !webMode && !broken ? active : null, { ...view,dock:ui.nav.open && ui.preview.parentElement && !ui.preview.closest('[hidden].ca-body') ? ui.preview : null });
     ui.update(view,active,currentVideo());
     ui.progress(currentVideo());
@@ -107,7 +126,7 @@ export function install(rawCatalog) {
 
   function persist() {
     if (active?.saved || active?.stream) lastStable = active.id;
-    if (!saveSettings(state, lastStable)) {
+    if (!saveSettings(state, lastStable, profiles)) {
       report('config-write-error');
       ui.warning('此窗口不允许保存偏好，当前设置仅本次有效。');
     }
@@ -188,12 +207,18 @@ export function install(rawCatalog) {
         if (imported.includes(item)) {
           imported.splice(imported.indexOf(item),1);
           shelf.forget(item.id);
+          profiles.delete(item.id);
         }
         history.length = 0;
         choose(item === active ? items[index] ?? items[0] : active, false);
         ui.notify('已移除，原文件未改动。');
       } else {
+        if(item.saved){
+          item.tuning=profiles.get(item.id);
+          profiles.delete(item.id);
+        }else if(item.tuning && Object.keys(item.tuning).length)profiles.set(item.id,item.tuning);
         item.saved = !item.saved;
+        if(item===active)render();
         persist();
         if (saveCollection()) ui.notify(item.saved ? '已保存到本机，可再次点书签移除副本。' : '已移除本机副本，本次会话仍可播放。');
       }
@@ -213,11 +238,15 @@ export function install(rawCatalog) {
       if (restoringSound) { ui.warning(''); report('audio-adjusted'); }
       restoringSound=false;
     }
-    state[key] = value;
-    if(key==='muted'&&!value&&!state.volume)state.volume=35;
+    if(itemKeys.includes(key)){
+      const values={...profile(),[key]:value};
+      if(key==='volume')values.muted=!value;
+      if(key==='muted'&&!value&&!(values.volume??state.volume))values.volume=35;
+      for(const k of Object.keys(values))if(values[k]===state[k])delete values[k];
+      tune(values);
+    }else state[key] = value;
     if (!state.enabled) state.peek = state.held = false;
     if (key==='enabled' && !value && (webMode || ui.web.loading))ui.web.stop();
-    if (key === 'volume') state.muted = !value;
     if (key === 'shuffle') history.length = forward.length = 0;
     if (key === 'enabled' && value) broken = null;
     if (key === 'enabled' || key === 'resume') {
@@ -229,7 +258,7 @@ export function install(rawCatalog) {
     persist();
   }
 
-  function toggle(key) { set(key, key==='muted'&&restoringSound ? false : !state[key]); }
+  function toggle(key) { set(key, key==='muted'&&restoringSound ? false : !(profile()[key]??state[key])); }
   function enqueue(item) {
     if (!items.includes(item)) items.unshift(item);
     if (!active) choose(item); else { refreshList(); rotate(); saveCollection(); }
@@ -370,6 +399,10 @@ export function install(rawCatalog) {
       choose(item);
     },
     save: item => store(item), remove: removeQueued, forget: item => store(item, true),
+    resetItem:()=>{
+      if(!active||webMode)return;
+      tune({});render();persist();
+    },
     set, toggle, panel, peek, seek, pause: () => toggle('paused'),
     mute: () => toggle('muted'), pin: () => toggle('pinned')
   }, signal, catalog, shelf);
@@ -402,7 +435,7 @@ export function install(rawCatalog) {
   // Chromium mutes an unattended startup. The first real gesture in Codex brings
   // back the saved sound; the saved preference itself is never overwritten.
   function unlockSound(event) {
-    if (!event.isTrusted || !restoringSound || state.muted || !currentVideo()) return;
+    if (!event.isTrusted || !restoringSound || (profile().muted??state.muted) || !currentVideo()) return;
     if (event.target.closest?.('.ca-playbar,.codex-aurora-hud,.ca-audio') || keys.match(event)==='mute') return;
     restoringSound = false;
     report('audio-adjusted');
@@ -455,7 +488,7 @@ export function install(rawCatalog) {
         if (Number.isFinite(video.duration)) video.currentTime = clamp(video.currentTime + (e.code === 'ArrowRight' ? delta : -delta), 0, video.duration);
       };
       if (video && (e.code === 'ArrowUp' || e.code === 'ArrowDown')) fn = () =>
-        set('volume', clamp(state.volume + (e.code === 'ArrowUp' ? 10 : -10), 0, 100));
+        set('volume', clamp((profile().volume??state.volume) + (e.code === 'ArrowUp' ? 10 : -10), 0, 100));
     }
     if (!fn) return;
     e.preventDefault();
@@ -586,7 +619,7 @@ export function install(rawCatalog) {
       }
       for(const group of fresh.groups)group.items=group.items.map(row=>fresh.index.get(row.id));
       Object.assign(catalog, fresh);
-      if(method==='unlink' && !catalog.index.has(id)) shelf.forget(id);
+      if(method==='unlink' && !catalog.index.has(id)) { shelf.forget(id);profiles.delete(id);persist(); }
       ui.counts(raw?.missing||0,raw?.skipped||0,raw?.missingLinks||[]);
       report('library-ready');
       ui.groups();

@@ -35,7 +35,7 @@ export function createScene({ changed, failed, blocked, samplePoster, report }) 
     const fit=config.layout==='contain' || config.layout==='wings';
     const k=(fit ? Math.min : Math.max)(monitor.width/w,monitor.height/h);
     mirror.clearRect(0,0,monitor.width,monitor.height);
-    mirror.drawImage(src,(monitor.width-w*k)/2,(monitor.height-h*k)/2,w*k,h*k);
+    mirror.drawImage(src,(monitor.width-w*k)/2,(monitor.height-h*k)*(fit ? .5 :config.align/100),w*k,h*k);
   }
   function stopPreview(){
     clearInterval(mirrorJob);
@@ -66,7 +66,10 @@ export function createScene({ changed, failed, blocked, samplePoster, report }) 
     const fast = item.kind === 'video' && config.smooth;
     html.toggleAttribute('data-codex-aurora-smooth', fast);
     html.setAttribute(ACTIVE, config.glass ? 'glass' : 'plain');
-    stage.style.filter = config.blur && !fast ? 'blur(' + config.blur + 'px)' : 'none';
+    const effects={mono:'grayscale(1)',warm:'sepia(.32) saturate(1.12)',cool:'hue-rotate(18deg) saturate(.88)',vivid:'saturate(1.4)'};
+    const blur=config.blur && !fast ? 'blur('+config.blur+'px)' : '';
+    stage.style.filter=monitor.style.filter=[effects[config.filter],blur].filter(Boolean).join(' ') || 'none';
+    stage.style.transform=monitor.style.transform=config.flip?'scaleX(-1)':'none';
   };
 
   function clearFrame() {
@@ -291,7 +294,7 @@ export function createScene({ changed, failed, blocked, samplePoster, report }) 
       playback();
       report(video ? (config.paused ? 'paused' : 'video-ready') : 'image-ready');
       changed();
-      if (video && !item.stream) samplePoster(item, media);
+      if (video && !item.poster) samplePoster(item, media);
     });
     stage.append(media);
     if (item.open) {

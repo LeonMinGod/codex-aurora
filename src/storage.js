@@ -1,4 +1,4 @@
-import { preferences } from './model.js';
+import { preferences, itemKeys } from './model.js';
 
 const KEY = 'codex-aurora.preferences.v1';
 export const MAX_FILE = 256 * 1024 ** 2;
@@ -7,16 +7,22 @@ export const MAX_LIBRARY = 1024 * 1024 ** 2;
 export function loadSettings() {
   try {
     const raw = JSON.parse(localStorage.getItem(KEY));
-    return { settings: preferences(raw), selected: typeof raw?.selected === 'string' ? raw.selected : null,
+    const profiles=new Map();
+    for(const [id,profile] of Object.entries(raw?.profiles || {})){
+      if(!profile || typeof profile!=='object')continue;
+      const valid=preferences(profile);
+      profiles.set(id,Object.fromEntries(itemKeys.filter(key=>valid[key]===profile[key]).map(key=>[key,valid[key]])));
+    }
+    return { settings: preferences(raw), profiles, selected: typeof raw?.selected === 'string' ? raw.selected : null,
       status: raw ? 'config-read' : 'config-new' };
   } catch {
     return { settings: preferences(), status: 'config-error' };
   }
 }
 
-export function saveSettings(settings, selected) {
+export function saveSettings(settings, selected, profiles=new Map()) {
   try {
-    localStorage.setItem(KEY, JSON.stringify({ ...preferences(settings), selected }));
+    localStorage.setItem(KEY, JSON.stringify({ ...preferences(settings), selected, profiles:Object.fromEntries(profiles) }));
   } catch {
     return false;
   }

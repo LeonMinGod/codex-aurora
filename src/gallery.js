@@ -129,18 +129,19 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
   root.append(busy);
   const batch = 12;
   const samples = new Map();
-  let local=[], selected, rows=[], page=0, open=false, urls=[], queued=[], displayed=[], posterLoad;
+  let local=[], selected, rows=[], page=0, open=false, urls=new Map(), queued=[], displayed=[], posterLoad;
   function clear() {
     posterLoad?.abort();
     posterLoad=null;
     grid.replaceChildren();
     displayed=[];
-    for (const url of urls) URL.revokeObjectURL(url);
-    urls = [];
+    for (const url of urls.values()) URL.revokeObjectURL(url);
+    urls.clear();
   }
-  function thumbnail(tile,src) {
+  function thumbnail(tile,src,owned=urls) {
     const img=el('img');
     img.alt='';
+    img.draggable=false;
     img.decoding='async';
     img.referrerPolicy='no-referrer';
     img.addEventListener('error',()=>{
@@ -149,19 +150,19 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
     },{once:true});
     if (src instanceof File) {
       src=URL.createObjectURL(src);
-      urls.push(src);
+      owned.set(tile,src);
     }
     img.src=src;
-    tile.querySelector('.ca-kind').before(img);
+    const tag=tile.querySelector('.ca-kind');
+    if(tag)tag.before(img);else tile.prepend(img);
   }
-  async function loadPosters(tiles) {
+  async function loadPosters(tiles,controller,owned) {
     if (!tiles.size) return;
-    const controller=posterLoad=new AbortController();
     try {
       const files=await catalog.bridge.posters([...tiles.keys()],controller.signal);
       if (controller.signal.aborted || !open) return;
       for(const [id,tile] of tiles) {
-        if (files.has(id)) thumbnail(tile,files.get(id));
+        if (files.has(id)) thumbnail(tile,files.get(id),owned);
         else tile.dataset.missing='封面不可用';
       }
     } catch {
@@ -207,9 +208,55 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
       }
     }
   }
+  // Both lists share a serial decoder and the bounded frame cache. A canvas
+  // can only have one parent, so the strip paints a small independent copy.
+  let decoding=Promise.resolve();
+  function requestFrames(items,controller){
+    if(items.some(needsFrame))decoding=decoding.then(()=>missingPreviews(items,controller));
+  }
+  const stripSlots=new Map(),stripUrls=new Map();
+  let stripLoad;
+  function clearStrip(keep=new Map()){
+    stripLoad?.abort();
+    stripLoad=null;
+    for(const [item,slot] of stripSlots){
+      if(keep.get(item)===slot)continue;
+      slot.querySelector('img,canvas')?.remove();
+      if(stripUrls.has(slot))URL.revokeObjectURL(stripUrls.get(slot));
+      stripUrls.delete(slot);
+      stripSlots.delete(item);
+    }
+  }
+  function copyFrame(item){
+    const slot=stripSlots.get(item);
+    if(!slot || slot.querySelector('canvas'))return;
+    const copy=el('canvas');
+    copy.width=120;copy.height=74;
+    copy.getContext('2d').drawImage(samples.get(item),0,0,120,74);
+    slot.prepend(copy);
+  }
+  async function covers(visible){
+    if(!open || !visible.length){clearStrip();return;}
+    if(visible.length===stripSlots.size && visible.every(({item,choose})=>stripSlots.get(item)===choose))return;
+    clearStrip(new Map(visible.map(({item,choose})=>[item,choose])));
+    const controller=stripLoad=new AbortController();
+    const pending=[];
+    for(const {item,choose} of visible){
+      stripSlots.set(item,choose);
+      if(choose.querySelector('img,canvas') || choose.dataset.missing)continue;
+      if(item.open && item.poster)pending.push([item.id,choose]);
+      else if(typeof item.poster==='string' && item.poster)thumbnail(choose,item.poster,stripUrls);
+      else if(!item.stream && item.kind==='image')thumbnail(choose,item.file,stripUrls);
+      else if(samples.has(item))copyFrame(item);
+    }
+    requestFrames([...stripSlots.keys()].filter(item=>!displayed.includes(item)&&!stripSlots.get(item).querySelector('canvas')),controller);
+    for(let i=0;i<pending.length&&!controller.signal.aborted;i+=batch){
+      await loadPosters(new Map(pending.slice(i,i+batch)),controller,stripUrls);
+    }
+  }
   function needsFrame(item) {
     return item.kind==='video' && !item.poster && (item.open || !item.stream) && !samples.has(item)
-      && !(item===selected && !item.stream && document.querySelector('.codex-aurora-wall video'));
+      && !(item===selected && document.querySelector('.codex-aurora-wall video'));
   }
   function paint() {
     if (!open) return;
@@ -299,11 +346,9 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
       }
       grid.append(card);
     }
-    void loadPosters(tiles);
-    if (visible.some(needsFrame)) {
-      const controller=posterLoad??=new AbortController();
-      queueMicrotask(()=>missingPreviews(visible,controller));
-    }
+    posterLoad=new AbortController();
+    void loadPosters(tiles,posterLoad,urls);
+    requestFrames(visible,posterLoad);
     syncCards();
   }
   function syncCards() {
@@ -366,7 +411,7 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
   }
   find.addEventListener('input',refresh);
   function sample(item, video) {
-      if (samples.has(item) || !video.videoWidth || !local.includes(item) && !catalog.index.has(item.id)) return;
+      if (samples.has(item) || !video.videoWidth || (item!==selected && !local.includes(item) && !catalog.index.has(item.id))) return;
       const thumb=el('canvas','ca-thumbnail');
       thumb.width=320;
       thumb.height=195;
@@ -376,6 +421,7 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
       ctx.drawImage(video,...crop,0,0,thumb.width,thumb.height);
       if (samples.size >= 32) samples.delete(samples.keys().next().value);
       samples.set(item,thumb);
+      copyFrame(item);
       const i=displayed.indexOf(item);
       if (i !== -1) grid.children[i].querySelector('.ca-kind').before(thumb);
   }
@@ -386,8 +432,8 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
       grid.hidden=on;
       root.setAttribute('aria-busy',String(on));
     },
-    sample,
-    visible(value) { open=value; if (open) paint(); else { disarm(); clear(); } },
+    sample,covers,
+    visible(value) { open=value; if (open) paint(); else { disarm(); clear();clearStrip(); } },
     update(imported, queue, current) {
       local=[...imported]; queued=queue; selected=current;
       for (const item of samples.keys()) if (!local.includes(item) && !catalog.index.has(item.id)) samples.delete(item);

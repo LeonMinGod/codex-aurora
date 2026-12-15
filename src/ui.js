@@ -1,4 +1,4 @@
-import { intervals, layouts, speeds, timecode, clamp } from './model.js';
+import { intervals, layouts, filters, speeds, timecode, clamp } from './model.js';
 import { navigation } from './navigation.js';
 import { gallery } from './gallery.js';
 import { networkMedia } from './web.js';
@@ -14,7 +14,7 @@ const paths = {
   grid: 'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
   heart: 'M12 21 4 13C-2 6 6 0 12 6 18 0 26 6 20 13Z',
   clock: 'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 7v5l3 2',
-  up: 'M6 15l6-6 6 6', down: 'M6 9l6 6 6-6',
+  left:'M15 6l-6 6 6 6', right:'M9 6l6 6-6 6',
   close: 'M6 6l12 12M18 6L6 18',
   add: 'M5 12h14M12 5v14',
   play: 'M6 4l13 8-13 8z', pause: 'M8 5v14M16 5v14',
@@ -179,9 +179,11 @@ export function createUI(actions, signal, catalog, shelf) {
   const bar=el('div','ca-library-bar');
   bar.append(library.tabs,importTools);
   library.root.prepend(bar);
+  let dragged;
   for (const type of ['dragenter', 'dragover', 'dragleave', 'drop']) {
     panel.addEventListener(type, e => {
       e.preventDefault();
+      if(dragged)return;
       e.stopPropagation();
       add.classList.toggle('codex-aurora-drag', type === 'dragover' || type === 'dragenter');
       if (type === 'drop') actions.add([...e.dataTransfer.files]);
@@ -191,7 +193,7 @@ export function createUI(actions, signal, catalog, shelf) {
   const count = el('span', 'codex-aurora-grow');
   const interval = select('轮播间隔', intervals, value => actions.set('interval', Number(value)));
   const clearQueue=button('trash','清空播放队列',actions.clearQueue);
-  listTitle.append(count, interval,clearQueue);
+  listTitle.append(count);
   const queue = el('div', 'codex-aurora-queue');
   const saveQueue = button('add','保存队列为播放列表',() => {
     editor.hidden = false;
@@ -224,6 +226,10 @@ export function createUI(actions, signal, catalog, shelf) {
   const message = el('p', 'codex-aurora-message');
   message.setAttribute('role', 'status');
   const controls = el('div', 'codex-aurora-section');
+  const itemHeader=el('div','codex-aurora-row ca-item-header');
+  const reset=button('refresh','重置当前壁纸',actions.resetItem,'重置');
+  itemHeader.append(el('strong','codex-aurora-grow','壁纸设置'),reset);
+  const hint=el('small','ca-tuning-hint');
   const layout = select('画面布局', layouts, value => actions.set('layout', value));
   const layoutRow = el('label', 'codex-aurora-row');
   layoutRow.append('画面布局', layout);
@@ -239,7 +245,15 @@ export function createUI(actions, signal, catalog, shelf) {
     row.append(name, control, number);
     controls.append(row);
   }
-  const options = el('div', 'codex-aurora-options');
+  const flip=el('input');
+  flip.type='checkbox';
+  flip.onchange=()=>actions.set('flip',flip.checked);
+  const flipRow=el('label','codex-aurora-row');
+  flipRow.append('水平翻转',flip);
+  const filter=select('图像滤镜',filters,value=>actions.set('filter',value));
+  const filterRow=el('label','codex-aurora-row');
+  filterRow.append('图像滤镜',filter);
+  controls.append(filterRow,flipRow);
   const checks = new Map();
   const advanced = el('div','codex-aurora-options ca-advanced');
   for (const [key, text] of [['smooth','视频流畅模式'], ['glass', '毛玻璃'], ['shuffle', '随机轮播'], ['pauseOnBlur', '失焦暂停'],['pauseHidden','最小化时暂停'],['reduceMotion','遵循减少动态'],['economy','多屏只播放一屏'],['resume','启动恢复上次壁纸']]) {
@@ -251,10 +265,11 @@ export function createUI(actions, signal, catalog, shelf) {
     if (key === 'pauseHidden') label.title = '仅在最小化或收起到托盘时暂停，被其他窗口挡住时继续播放';
     check.addEventListener('change', () => actions.set(key, check.checked));
     label.append(check, text);
-    (checks.size<4?options:advanced).append(label);
+    if(key==='shuffle')listTitle.append(label);
+    else advanced.append(label);
     checks.set(key, check);
   }
-  controls.append(options);
+  listTitle.append(interval,saveQueue,clearQueue);
   const help = el('footer');
   help.append(el('span', '', 'Ctrl+Alt  播放器'), el('span', '', 'Alt+V  透视'), el('span', '', 'Alt+A  壁纸库'));
   const body = el('div','ca-body');
@@ -275,7 +290,10 @@ export function createUI(actions, signal, catalog, shelf) {
   const gain=range('视频音量',100,n=>actions.set('volume',n));
   const meter=el('output');
   const rate=select('视频倍速',new Map(speeds.map(n=>[n,n+'×'])),v=>actions.set('speed',Number(v)));
-  audio.append(gain,meter,rate);
+  const gainRow=el('label','codex-aurora-row'),rateRow=el('label','codex-aurora-row');
+  gainRow.append('音量',gain,meter);
+  rateRow.append('倍速',rate);
+  audio.append(gainRow,rateRow);
   const audioHint=el('small','ca-audio-hint');
   const extras=el('div','ca-config');
   const hotkeys=actions.keys.editor(el);
@@ -295,8 +313,32 @@ export function createUI(actions, signal, catalog, shelf) {
   sectionName.classList.add('codex-aurora-grow');
   playerTitle.append(sectionName,launchHud);
   const queueBlock=el('div','ca-queue-block');
-  queueBlock.append(listTitle,queue,saveQueue,editor);
-  right.append(playerTitle,now,preview,scrub,workspace,audio,audioHint,message,queueBlock,controls,help);
+  queueBlock.append(listTitle,editor,queue);
+  const emptyQueue=el('small','ca-queue-empty','点击封面上的加号加入播放列表');
+  queueBlock.append(emptyQueue);
+  right.append(playerTitle,now,preview,scrub,workspace,message,itemHeader,hint,audio,audioHint,controls,help);
+  let rendered=[],frame;
+  function refreshCovers(){
+    cancelAnimationFrame(frame);
+    frame=requestAnimationFrame(()=>{
+      if(!nav.open || body.hidden || library.root.getAttribute('aria-busy')==='true' || !queue.clientWidth)return;
+      const first=queue.firstElementChild;
+      if(!first)return;
+      const pitch=(first.nextElementSibling?.offsetLeft??first.offsetLeft+first.offsetWidth)-first.offsetLeft;
+      const start=Math.max(0,Math.floor(queue.scrollLeft/pitch));
+      const end=Math.ceil((queue.scrollLeft+queue.clientWidth)/pitch);
+      void library.covers(rendered.slice(start,end));
+    });
+  }
+  const size=new ResizeObserver(refreshCovers);
+  size.observe(queue);
+  queue.addEventListener('scroll',refreshCovers,{signal});
+  queue.addEventListener('wheel',e=>{
+    if(e.ctrlKey || e.deltaX || queue.scrollWidth<=queue.clientWidth)return;
+    queue.scrollLeft+=e.deltaY;
+    e.preventDefault();
+  },{passive:false,signal});
+  signal.addEventListener('abort',()=>{size.disconnect();cancelAnimationFrame(frame);},{once:true});
   let section='library';
   function tab(name) {
     section=name;
@@ -305,14 +347,8 @@ export function createUI(actions, signal, catalog, shelf) {
     importTools.hidden=name!=='library';
     body.hidden=name!=='library';
     extras.hidden=name!=='options';
-    if (name==='options') {
-      rules.insertBefore(audio,advanced);
-      rules.insertBefore(controls,advanced);
-    } else if(controls.parentElement!==right) {
-      right.insertBefore(audio,audioHint);
-      right.insertBefore(controls,help);
-    }
     library.visible(nav.open&&name==='library');
+    if(name==='library'){revealSelection();refreshCovers();}
     web.show(nav.open&&name==='web');
     panel.scrollTop=0;
     if(nav.open)actions.repaint();
@@ -335,7 +371,7 @@ export function createUI(actions, signal, catalog, shelf) {
   keyLabels();
 
 
-  body.append(library.root,right);
+  body.append(library.root,queueBlock,right);
   panel.append(header,input,body,web.root,extras);
   tab('library');
   panel.addEventListener('close', () => {
@@ -402,21 +438,33 @@ export function createUI(actions, signal, catalog, shelf) {
   document.body.append(hud, back);
   languages([launch,panel,hud,back],locale,signal);
 
-  let rendered = null;
+  let selectedItem;
+  function revealSelection(){
+    const row=queue.querySelector('[aria-pressed="true"].codex-aurora-grow')?.parentElement;
+    if(!row || !queue.clientWidth)return;
+    if(row.offsetLeft<queue.scrollLeft)queue.scrollLeft=row.offsetLeft-2;
+    else if(row.offsetLeft+row.offsetWidth>queue.scrollLeft+queue.clientWidth)
+      queue.scrollLeft=row.offsetLeft+row.offsetWidth-queue.clientWidth+2;
+  }
   function list(items, active, imported) {
+    const changed=selectedItem!==active;
+    selectedItem=active;
     library.update(imported,items,active);
     now.textContent = active?.file.name || '点击左侧封面应用壁纸';
-    count.textContent = '队列  ·  ' + items.length;
+    count.textContent = '播放列表 · ' + items.length;
+    emptyQueue.hidden=!!items.length;
     clearQueue.disabled=!items.length && !shelf.missing.size;
     launchHud.disabled=!active;
     // Selection, playback and favorite changes should not rebuild a long queue.
-    if (items.length === rendered?.length && items.every((item,i) =>
+    if (queue.childElementCount && items.length === rendered.length && items.every((item,i) =>
         item === rendered[i].item && item.saved === rendered[i].saved && item.busy === rendered[i].busy)) {
       for (const {choose,item} of rendered) pressed(choose, item === active);
+      if(changed)revealSelection();
       return;
     }
     rendered = [];
-    const scrollTop = queue.scrollTop;
+    const scrollLeft = queue.scrollLeft;
+    void library.covers([]);
     const fragment = document.createDocumentFragment();
     queue.hidden = !items.length;
     if (!items.length) cancelEdit();
@@ -432,21 +480,46 @@ export function createUI(actions, signal, catalog, shelf) {
       save.disabled = item.busy;
       const remove = button('trash', '从列表移除', () => actions.remove(item));
       remove.disabled = item.busy;
+      choose.draggable=true;
+      choose.ondragstart=e=>{
+        dragged=item;
+        e.dataTransfer.effectAllowed='move';
+        e.dataTransfer.setData('application/x-aurora-track','move');
+      };
+      choose.ondragend=()=>{dragged=null;};
+      row.ondragover=e=>{
+        if(!dragged)return;
+        e.preventDefault();e.stopPropagation();
+        row.toggleAttribute('data-drop',item!==dragged);
+      };
+      row.ondragleave=()=>row.removeAttribute('data-drop');
+      row.ondrop=e=>{
+        if(!dragged)return;
+        e.preventDefault();e.stopPropagation();
+        row.removeAttribute('data-drop');
+        const from=items.indexOf(dragged);
+        if(from>=0 && from!==index)actions.move(dragged,index-from);
+        dragged=null;
+      };
       row.append(choose);
+      const tools=el('div','ca-track-actions');
       if (items.length > 1) {
-        const up = button('up','上移一位',()=>actions.move(item,-1));
-        const down = button('down','下移一位',()=>actions.move(item,1));
+        const up = button('left','左移一位',()=>actions.move(item,-1));
+        const down = button('right','右移一位',()=>actions.move(item,1));
         up.disabled = index === 0;
         down.disabled = index === items.length-1;
-        row.append(up,down);
+        tools.append(up,down);
       }
-      if (!item.stream) row.append(save);
-      row.append(remove);
+      if (!item.stream) tools.append(save);
+      tools.append(remove);
+      row.append(tools);
       rendered.push({item,choose,saved:item.saved,busy:item.busy});
       fragment.append(row);
     }
     queue.replaceChildren(fragment);
-    queue.scrollTop = scrollTop;
+    queue.scrollLeft = scrollLeft;
+    if(changed)revealSelection();
+    refreshCovers();
   }
 
   return {
@@ -472,7 +545,7 @@ export function createUI(actions, signal, catalog, shelf) {
         missingList.append(row);
       }
       report.textContent='源文件缺失 '+missing+' 项 · 已跳过 '+skipped+' 个不支持的项目';
-    }, sample:library.sample, groups:library.groups, loading:library.loading,
+    }, sample:library.sample, groups:library.groups, loading(value){library.loading(value);if(!value)refreshCovers();},
     show() { if (nav.show()) tab(section); },
     notify(text) { message.textContent = text; },
     update(s, current, video) {
@@ -491,6 +564,13 @@ export function createUI(actions, signal, catalog, shelf) {
       pauseButton.disabled=web.active?!video:!current;
       muteButton.disabled=!video;
       gain.value=s.volume;rate.value=s.speed;
+      flip.checked=s.flip;
+      filter.value=s.filter;
+      controls.hidden=itemHeader.hidden=hint.hidden=!current||web.active;
+      reset.disabled=!s.customized;
+      hint.textContent=current && !current.stream && !current.saved
+        ? '仅本次有效，保存本机副本后记住设置'
+        : s.customized?'已记住这张壁纸的设置':'使用默认设置';
       meter.textContent=s.muted?'已静音':s.volume+'%';
       audio.hidden=audioHint.hidden=backward.hidden=ahead.hidden=!video;
       if (!video) audioHint.textContent='';

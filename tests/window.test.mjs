@@ -236,7 +236,7 @@ test('media library page supports groups, thumbnail search, queue and pagination
   await p.getByRole('button',{name:'最近播放'}).click();
   assert.deepEqual(await p.locator('.ca-name').allTextContents(),['樱花晴空','晚霞']);
   await p.getByRole('button',{name:'媒体库',exact:true}).click();
-  await p.getByTitle('上移一位').last().click();
+  await p.getByTitle('左移一位').last().click();
   const queueNames=()=>p.locator('.codex-aurora-track .codex-aurora-grow').allTextContents();
   assert.deepEqual(await queueNames(),['晚霞','樱花晴空','日落山谷']);
   await p.getByTitle('保存队列为播放列表').click();
@@ -276,7 +276,7 @@ test('media library page supports groups, thumbnail search, queue and pagination
   await p.getByLabel('修改列表名称').fill('夜景');
   await p.getByLabel('修改列表名称').press('Enter');
   assert.equal(await filter.inputValue(),'mine-夜景');
-  await p.getByTitle('下移一位').first().click();
+  await p.getByTitle('右移一位').first().click();
   await p.getByTitle('用队列更新当前列表').click();
   assert.deepEqual(await p.locator('.ca-name').allTextContents(),await queueNames());
   await p.getByTitle('删除自建播放列表').click();
@@ -522,7 +522,6 @@ test('audio, saved volume, the mirrored sidebar, layouts and remapping survive w
   assert.ok(await original.evaluate(v=>v.volume===.62 && !v.muted));
   await p.getByTitle('保存到本机，下次自动加载').click();
   await p.waitForSelector('[title="取消本地保存"]');
-  await p.getByTitle('设置与热键',{exact:true}).click();
   assert.ok(await original.evaluate(v=>v.isConnected && !v.paused && document.documentElement.hasAttribute('data-codex-aurora')));
   const layout=p.getByLabel('画面布局',{exact:true});
   for(const mode of ['wings','tile','cover','contain','double','triple','auto']){
@@ -531,6 +530,8 @@ test('audio, saved volume, the mirrored sidebar, layouts and remapping survive w
     if(mode==='tile')assert.ok(Number(await p.locator('.codex-aurora-stage').getAttribute('data-panels'))>=3);
     assert.equal(await p.locator('video').count(),1);
   }
+  await p.getByTitle('设置与热键',{exact:true}).click();
+  assert.ok(await original.evaluate(v=>v.isConnected && !v.paused));
   const key=p.getByLabel('切换静音快捷键',{exact:true});
   await key.press('Alt+2');
   assert.equal(await key.getAttribute('aria-invalid'),'true');
@@ -1134,4 +1135,69 @@ test('v056 neutral dialogs and composer alerts retain legible surfaces and untou
   assert.equal(values[4][2],'none');
   await p.evaluate(()=>Aurora.uninstall());
   assert.ok((await read()).slice(0,3).every(([color])=>color==='rgb(24, 24, 24)'));
+});
+
+test('v057 individual audio and picture settings survive switching, saving, cold restore and reset',async t=>{
+  const p=await launch(t);
+  await add(p,[clip,{...clip,name:'second.webm'}]);
+  const tracks=p.locator('.codex-aurora-track .codex-aurora-grow');
+  const volume=async n=>p.getByLabel('视频音量',{exact:true}).evaluate((el,n)=>{el.value=n;el.dispatchEvent(new Event('input'));},n);
+  const values=async()=>{
+    await p.waitForFunction(()=>document.querySelector('.codex-aurora-wall video')?.readyState>=2);
+    return p.locator('.codex-aurora-wall video').evaluate(v=>[v.volume,v.playbackRate,v.muted]);
+  };
+  await values();
+  await volume(13);
+  await p.getByLabel('视频倍速').selectOption('1.75');
+  await p.getByLabel('画面布局').selectOption('contain');
+  await tracks.nth(1).click();
+  assert.deepEqual(await values(),[.35,1,false]);
+  assert.equal(await p.getByLabel('画面布局').inputValue(),'auto');
+  await volume(76);
+  await p.getByTitle('关闭视频声音').click();
+  await p.getByTitle('保存到本机，下次自动加载').last().click();
+  await p.waitForSelector('[title="取消本地保存"]');
+  await tracks.first().click();
+  assert.deepEqual(await values(),[.13,1.75,false]);
+  await p.getByTitle('保存到本机，下次自动加载').click();
+  await p.waitForFunction(()=>document.querySelectorAll('[title="取消本地保存"]').length===2);
+  await p.reload();
+  assert.deepEqual((await values()).slice(0,2),[.13,1.75]);
+  assert.equal(await p.locator('.ca-card').count(),0);
+  await p.locator('.codex-aurora-launch').click();
+  await p.waitForFunction(()=>document.querySelectorAll('.codex-aurora-track').length===2);
+  assert.equal(await p.getByLabel('画面布局').inputValue(),'contain');
+  await p.getByTitle('重置当前壁纸').click();
+  assert.deepEqual(await values(),[.35,1,false]);
+  await tracks.last().click();
+  assert.deepEqual(await values(),[.76,1,true]);
+});
+
+test('v057 library separates item controls from global settings and keeps a scrollable cover strip',async t=>{
+  const p=await launch(t);
+  await add(p,Array.from({length:19},(_,i)=>({...gif,name:i+'.gif'})));
+  assert.equal(await p.locator('.ca-settings [data-preference]').count(),0);
+  await p.waitForSelector('.codex-aurora-track img');
+  const positions=await p.evaluate(()=>{
+    const queue=document.querySelector('.codex-aurora-queue');
+    const box=sel=>document.querySelector(sel).getBoundingClientRect();
+    return [queue.scrollWidth>queue.clientWidth,box('.ca-queue-block').top>=box('.ca-library').bottom-1,
+      box('.ca-queue-block').right<=box('.ca-settings').left+1,box('.ca-queue-block').bottom<=innerHeight+1];
+  });
+  assert.deepEqual(positions,[true,true,true,true]);
+  const tracks=p.locator('.codex-aurora-track .codex-aurora-grow');
+  await tracks.first().dragTo(tracks.nth(2));
+  assert.equal(await tracks.nth(2).textContent(),'0.gif');
+  await tracks.nth(2).click();
+  await p.getByLabel('水平翻转').check();
+  await p.getByLabel('图像滤镜').selectOption('mono');
+  const stage=p.locator('.codex-aurora-stage');
+  assert.ok(await stage.evaluate(e=>e.style.transform==='scaleX(-1)'&&e.style.filter.includes('grayscale')));
+  await p.locator('.codex-aurora-track .codex-aurora-grow').nth(1).click();
+  await p.waitForFunction(()=>document.querySelector('.codex-aurora-stage').style.transform==='none');
+  await p.getByTitle('设置与热键',{exact:true}).click();
+  assert.equal(await p.locator('.ca-config [data-preference=smooth]').count(),1);
+  assert.equal(await p.locator('.ca-config .ca-audio,.ca-config .codex-aurora-section').count(),0);
+  await close(p);
+  await p.waitForFunction(()=>activeURLs.size===1);
 });
