@@ -34,14 +34,16 @@ try {
     await p.goto(pathToFileURL(resolve('dist/preview.html')).href);
     await p.evaluate(() => Aurora.uninstall());
     await p.addScriptTag({content:js});
-    await p.evaluate(layout => {
-      localStorage.setItem('codex-aurora.preferences.v1', JSON.stringify({glass:true,shade:23,layout}));
+    await p.evaluate(() => {
+      localStorage.setItem('codex-aurora.preferences.v1', JSON.stringify({glass:true,shade:23}));
       Aurora.install();
-    }, layout);
+    });
     if (!await p.locator('.codex-aurora-panel[open]').count()) await p.locator('.codex-aurora-launch').click();
     await p.locator('input[type=file]').setInputFiles(file);
     await p.waitForFunction(() => document.querySelector('video')?.currentTime > .6);
+    await p.getByLabel('画面布局',{exact:true}).selectOption(layout);
     await p.keyboard.press('Escape');
+    await p.waitForFunction(n=>document.querySelector('.codex-aurora-stage')?.dataset.panels===n,layout==='triple'?'3':'1');
     const stats = await p.evaluate(async () => {
       const v = document.querySelector('video');
       const start = v.getVideoPlaybackQuality(), t = performance.now();

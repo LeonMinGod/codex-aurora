@@ -1290,3 +1290,56 @@ test('v058 gallery fills whole rows, pins numbered pages above the queue and res
   assert.equal(await check(),24);
   assert.equal(await p.locator('.ca-card').evaluateAll(cards=>new Set(cards.map(c=>c.offsetTop)).size),3);
 });
+
+test('v059 legacy global double never follows the HUD to an unconfigured wallpaper',async t=>{
+  const p=await launch(t);
+  await p.evaluate(()=>{
+    Aurora.uninstall();
+    const stream=document.createElement('canvas').toDataURL();
+    const rows=['晨','午','夜'].map((name,i)=>({id:'lib-'+String(i).repeat(32),name,kind:'image',source:'Aurora',stream}));
+    window.fixture={rows};
+    const queue=rows.map(r=>r.id);
+    localStorage.setItem('codex-aurora.collections.v1',JSON.stringify({queue}));
+    localStorage.setItem('codex-aurora.preferences.v1',JSON.stringify({
+      selected:queue[0],layout:'double',volume:26,profiles:{
+        [queue[0]]:{layout:'auto',volume:14},[queue[2]]:{layout:'triple',flip:true}
+      }
+    }));
+    Aurora.install(fixture);
+  });
+  await p.waitForSelector('.codex-aurora-wall img');
+  const hud=p.getByLabel('播放器布局');
+  const layout=p.getByLabel('画面布局');
+  const openLibrary=async()=>{
+    await p.locator('.codex-aurora-launch').click();
+    await p.waitForSelector('.ca-library[aria-busy=false]');
+  };
+  await openLibrary();
+  await p.getByTitle('打开悬浮播放器').click();
+  const next=p.locator('.codex-aurora-hud [title^="下一项"]');
+  assert.equal(await hud.inputValue(),'auto');
+  await next.click();
+  assert.equal(await hud.inputValue(),'auto');
+  await p.waitForSelector('.codex-aurora-stage[data-panels="1"]');
+  await hud.selectOption('double');
+  await next.click();
+  assert.equal(await hud.inputValue(),'triple');
+  await next.click();
+  assert.equal(await hud.inputValue(),'auto');
+  await next.click();
+  assert.equal(await hud.inputValue(),'double');
+  await p.evaluate(()=>{Aurora.uninstall();Aurora.install(fixture);});
+  await p.waitForSelector('.codex-aurora-stage[data-panels="2"]');
+  assert.equal(await hud.inputValue(),'double');
+  await openLibrary();
+  assert.equal(await layout.inputValue(),'double');
+  await p.getByTitle('重置当前壁纸').click();
+  assert.equal(await layout.inputValue(),'auto');
+  assert.equal(await hud.inputValue(),'auto');
+  const saved=await p.evaluate(()=>JSON.parse(localStorage.getItem('codex-aurora.preferences.v1')));
+  assert.equal(saved.layout,'auto');
+  assert.equal(saved.volume,26);
+  assert.deepEqual(saved.profiles['lib-'+'0'.repeat(32)],{volume:14});
+  assert.deepEqual(saved.profiles['lib-'+'2'.repeat(32)],{layout:'triple',flip:true});
+  assert.equal(saved.profiles[saved.selected],undefined);
+});
