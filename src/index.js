@@ -21,6 +21,7 @@ export function install(rawCatalog) {
   const keys=shortcuts();
   const state = { ...settings, paused: settings.reduceMotion && reduce.matches, pinned: false, held: false, peek: false };
   let minimized = false;
+  const currentVideo = () => webMode ? ui.web.video : scene.video;
   const bridge = rawCatalog === 'desktop' ? desktopBridge(signal, hidden => {
     if (minimized === hidden) return;
     minimized = hidden;
@@ -52,21 +53,24 @@ export function install(rawCatalog) {
       ui.warning(text);
       render();
     },
-    blocked(reason, muted) {
-      if (reason==='NotAllowedError' && !muted) {
-        report('autoplay-muted');
-        restoringSound=true;
-        render();
-        ui.warning('系统限制有声自动播放，已先静音。在 Codex 里点一下或按任意键即可恢复声音。');
-        return;
-      }
-      report('play-blocked');
-      state.paused = true;
-      state.pinned = true;
-      ui.warning('播放未能启动，请点播放器中的播放键。');
-      render();
-    }
+    blocked
   });
+
+  function blocked(reason, muted) {
+    if (reason==='NotAllowedError' && !muted) {
+      report('autoplay-muted');
+      restoringSound=true;
+      render();
+      ui.warning('系统限制有声自动播放，已先静音。在 Codex 里点一下或按任意键即可恢复声音。');
+      return;
+    }
+    report('play-blocked');
+    state.paused = true;
+    state.pinned = true;
+    ui.warning('播放未能启动，请点播放器中的播放键。');
+    render();
+    rotate();
+  }
 
   // Log why we hold playback, so a bare "paused" in the log is known to come from Chromium.
   let holdReason = null;
@@ -79,18 +83,26 @@ export function install(rawCatalog) {
     const paused = reason !== null;
     const view={...state,paused,muted:state.muted||restoringSound,webMode};
     scene.update(state.enabled && !webMode && !broken ? active : null, { ...view,dock:ui.nav.open && ui.preview.parentElement && !ui.preview.closest('[hidden].ca-body') ? ui.preview : null });
-    ui.update(view,active,scene.video);
-    ui.progress(scene.video);
+    ui.update(view,active,currentVideo());
+    ui.progress(currentVideo());
   }
 
-  function rotate() {
+  let deadline=0, remaining=0;
+  function rotate(reset=false) {
     clearTimeout(timer);
-    ui.countdown(0);
-    if (state.enabled && !state.paused && !webMode && (!state.pauseHidden || !isHidden()) && !(state.reduceMotion && reduce.matches) && !ui.nav.open &&
-        (loaded ? items.length : shelf.queue?.length) > 1 && active && state.interval && (!state.pauseOnBlur || document.hasFocus())) {
-      ui.countdown(state.interval);
-      timer = setTimeout(() => step(1), state.interval * 1000);
+    if (deadline) remaining=Math.max(0,deadline-Date.now());
+    deadline=0;
+    const interval=state.interval*1000;
+    if (reset || !remaining) remaining=interval;
+    const possible=interval && active && (loaded ? items.length : shelf.queue?.length)>1;
+    const running=possible && state.enabled && !state.paused && !webMode && !ui.nav.open &&
+      (!state.pauseHidden || !isHidden()) && !(state.reduceMotion && reduce.matches) &&
+      (!state.pauseOnBlur || document.hasFocus());
+    if (running) {
+      deadline=Date.now()+remaining;
+      timer=setTimeout(()=>step(1),remaining);
     }
+    ui.countdown(possible ? interval : 0, remaining, deadline);
   }
 
   function persist() {
@@ -104,7 +116,7 @@ export function install(rawCatalog) {
   function saveCollection() {
     if (!loaded) { collectionDirty = true; return true; }
     const ok = shelf.save(items, imported);
-    if (!ok) ui.notify('本机存储不可用，媒体库更改仅在本次会话有效。');
+    if (!ok) { report('storage-error'); ui.notify('本机存储不可用，媒体库更改仅在本次会话有效。'); }
     return ok;
   }
 
@@ -122,7 +134,7 @@ export function install(rawCatalog) {
     if (enable) shelf.remember(item);
     refreshList();
     render();
-    rotate();
+    rotate(true);
     if (!restoring) { persist(); saveCollection(); }
   }
 
@@ -131,17 +143,17 @@ export function install(rawCatalog) {
       void stepBeforeScan(direction);
       return;
     }
-    if (items.length < 2) return;
-    if (state.shuffle && direction < 0 && history.length) {
-      forward.push(active);
-      return choose(history.pop(),true,false,true);
+    const pool=loaded && !items.length ? imported.concat(catalog.items) : items;
+    if (pool.length < 2) return;
+    const stack=direction<0 ? history : forward;
+    const record=direction<0 ? forward : history;
+    const remembered=state.shuffle && pool.find(i=>i.id===stack.at(-1));
+    if (state.shuffle) {
+      if (remembered) stack.pop();
+      if (active) record.push(active.id);
+      if (record.length>50) record.shift();
     }
-    if (state.shuffle && direction > 0) {
-      history.push(active);
-      if (history.length > 50) history.shift();
-      if (forward.length) return choose(forward.pop(),true,false,true);
-    }
-    choose(items[nextIndex(items.indexOf(active), items.length, direction, state.shuffle)]);
+    choose(remembered || pool[nextIndex(pool.indexOf(active),pool.length,direction,state.shuffle)],true,false,true);
   }
 
   function add(files) {
@@ -164,7 +176,10 @@ export function install(rawCatalog) {
     item.busy = true;
     refreshList();
     try {
-      if (item.saved || !remove) await library(item.saved ? 'delete' : 'put', item);
+      if (item.saved || !remove) {
+        await library(item.saved ? 'delete' : 'put', item);
+        report('storage-ready');
+      }
       if (signal.aborted) return;
       if (item.saved && lastStable === item.id) lastStable = null;
       if (remove) {
@@ -183,7 +198,10 @@ export function install(rawCatalog) {
         if (saveCollection()) ui.notify(item.saved ? '已保存到本机，可再次点书签移除副本。' : '已移除本机副本，本次会话仍可播放。');
       }
     } catch (error) {
-      if (!signal.aborted) ui.notify(error instanceof RangeError ? error.message : '本机存储不可用或空间不足。');
+      if (!signal.aborted) {
+        report('storage-error');
+        ui.notify(error instanceof RangeError ? error.message : '本机存储不可用或空间不足。');
+      }
     } finally {
       item.busy = false;
       if (!signal.aborted) refreshList();
@@ -207,13 +225,13 @@ export function install(rawCatalog) {
       if (state.enabled && state.resume && !active && lastStable) pendingRestore = resumeLast();
     }
     render();
-    if (['enabled','interval','pauseOnBlur','paused','pauseHidden','reduceMotion'].includes(key)) rotate();
+    if (['enabled','interval','pauseOnBlur','paused','pauseHidden','reduceMotion'].includes(key)) rotate(key==='interval');
     persist();
   }
 
   function toggle(key) { set(key, key==='muted'&&restoringSound ? false : !state[key]); }
   function enqueue(item) {
-    if (!items.includes(item)) items.push(item);
+    if (!items.includes(item)) items.unshift(item);
     if (!active) choose(item); else { refreshList(); rotate(); saveCollection(); }
   }
   function removeQueued(item) {
@@ -275,6 +293,7 @@ export function install(rawCatalog) {
   }
   function playGroup(rows) {
     if (!rows.length) return;
+    shelf.missing.clear();
     items.splice(0, items.length, ...rows);
     history.length = 0;
     choose(items[0]);
@@ -290,7 +309,7 @@ export function install(rawCatalog) {
   }
   function panel() { if (ui.nav.open) ui.nav.close(); else show(); }
   function peek() {
-    if (!scene.visible) return;
+    if (!scene.visible && !ui.web.video) return;
     if (state.peek) {
       const resume = returnToLibrary;
       returnToLibrary = false;
@@ -302,7 +321,7 @@ export function install(rawCatalog) {
     toggle('peek');
   }
   function seek(value) {
-    const video = scene.video;
+    const video = currentVideo();
     if (video && Number.isFinite(video.duration)) video.currentTime = value / 1000 * video.duration;
   }
 
@@ -318,6 +337,16 @@ export function install(rawCatalog) {
 
   ui = createUI({
     add, choose, step, enqueue, playGroup, favorite, saveGroup, deleteGroup, manageGroup, move, keys,
+    clearRecent:()=>{ shelf.clearRecent(); refreshList(); saveCollection(); },
+    reorder:rows=>{ shelf.reorder(rows); refreshList(); saveCollection(); },
+    clearQueue:()=>{
+      shelf.missing.clear();
+      items.length=history.length=forward.length=0;
+      set('interval',0);
+      refreshList();
+      saveCollection();
+    },
+    openHud:()=>{ state.pinned=true; ui.nav.close(); },
     startRotation:()=>{
       if(!state.interval)set('interval',60);
       state.paused=false;
@@ -325,10 +354,17 @@ export function install(rawCatalog) {
     },
     refresh:()=>loadLibrary('scan'),link:bridge?()=>loadLibrary('link'):null,
     unlink:item=>loadLibrary('unlink',item.id),
-    skip:amount=>{const v=scene.video;if(v&&Number.isFinite(v.duration))v.currentTime=clamp(v.currentTime+amount,0,v.duration);},
-    web:value=>{webMode=value;render();rotate();},repaint:render,
+    skip:amount=>{const v=currentVideo();if(v&&Number.isFinite(v.duration))v.currentTime=clamp(v.currentTime+amount,0,v.duration);},
+    web:value=>{
+      webMode=value;
+      if (value) state.enabled=true;
+      state.peek=false;
+      render();rotate();
+    },webBlocked:blocked,repaint:render,
+    webProgress:video=>ui.progress(video),
     openBrowser:()=>{if(!ui.nav.open)show();ui.tab('web');}, close:()=>ui.nav.close(),
     apply: item => {
+      state.interval=0;
       if (!items.includes(item)) items.push(item);
       choose(item);
     },
@@ -365,7 +401,7 @@ export function install(rawCatalog) {
   // Chromium mutes an unattended startup. The first real gesture in Codex brings
   // back the saved sound; the saved preference itself is never overwritten.
   function unlockSound(event) {
-    if (!event.isTrusted || !restoringSound || state.muted || !scene.video || webMode) return;
+    if (!event.isTrusted || !restoringSound || state.muted || !currentVideo()) return;
     if (event.target.closest?.('.ca-playbar,.codex-aurora-hud,.ca-audio') || keys.match(event)==='mute') return;
     restoringSound = false;
     report('audio-adjusted');
@@ -395,26 +431,29 @@ export function install(rawCatalog) {
     if(e.code==='Escape'&&ui.web.interactive)fn=()=>ui.web.interact(false);
     else if(e.code==='Escape'&&state.peek)fn=peek;
     else {
-      if(e.ctrlKey && e.altKey && !e.shiftKey && active && state.enabled && !ui.nav.open && !state.held){
+      if(e.ctrlKey && e.altKey && !e.shiftKey && (webMode ? ui.web.video : active) && state.enabled && !ui.nav.open && !state.held){
         state.held=true;render();
       }
       const action=keys.match(e);
-      const skip=offset=>()=>{const v=scene.video;if(v&&Number.isFinite(v.duration))v.currentTime=clamp(v.currentTime+offset,0,v.duration);};
+      const skip=offset=>()=>{const v=currentVideo();if(v&&Number.isFinite(v.duration))v.currentTime=clamp(v.currentTime+offset,0,v.duration);};
       const commands={panel,interact:()=>ui.web.interact(),browser:()=>ui.web.toggle(),enabled:()=>toggle('enabled'),
         peek,pin:()=>toggle('pinned'),pause:()=>toggle('paused'),mute:()=>toggle('muted'),next:()=>step(1),prev:()=>step(-1),
         back:skip(-10),forward:skip(10)};
-      if(action && (active||webMode||['panel','browser','enabled'].includes(action)))fn=commands[action];
-      if(e.ctrlKey&&e.altKey&&e.shiftKey&&/^Arrow(Left|Right)$/.test(e.code))fn=skip(e.code==='ArrowRight'?30:-30);
+      if(action && !(webMode && ['prev','next'].includes(action)) && (active||webMode||['panel','browser','enabled'].includes(action)))fn=commands[action];
+      if(!action && e.ctrlKey && e.altKey && e.shiftKey && /^Arrow(Left|Right)$/.test(e.code)) {
+        const action=keys.match({ctrlKey:true,altKey:true,code:e.code});
+        if(action==='back' || action==='forward') fn=skip(action==='forward'?30:-30);
+      }
     }
-    if (!fn && !ui.hud.hidden && scene.video && !e.metaKey && e.target.tagName !== 'BUTTON' &&
-        ((!e.ctrlKey && !e.altKey) || (e.ctrlKey && e.altKey))) {
-      const video = scene.video;
+    if (!fn && (!ui.hud.hidden || state.peek) && !e.metaKey && e.target.tagName !== 'BUTTON' &&
+        !e.ctrlKey && !e.altKey) {
+      const video = currentVideo();
       const delta = e.shiftKey ? 30 : 5;
       if (e.code === 'Space') fn = () => toggle('paused');
-      if (e.code === 'ArrowLeft' || e.code === 'ArrowRight') fn = () => {
+      if (video && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) fn = () => {
         if (Number.isFinite(video.duration)) video.currentTime = clamp(video.currentTime + (e.code === 'ArrowRight' ? delta : -delta), 0, video.duration);
       };
-      if (e.code === 'ArrowUp' || e.code === 'ArrowDown') fn = () =>
+      if (video && (e.code === 'ArrowUp' || e.code === 'ArrowDown')) fn = () =>
         set('volume', clamp(state.volume + (e.code === 'ArrowUp' ? 10 : -10), 0, 100));
     }
     if (!fn) return;
@@ -467,7 +506,7 @@ export function install(rawCatalog) {
     const stack = direction < 0 ? history : forward;
     const old = active;
     const remembered = state.shuffle && stack.at(-1);
-    const id = remembered?.id || ids[nextIndex(ids.indexOf(old.id),ids.length,direction,state.shuffle)];
+    const id = remembered || ids[nextIndex(ids.indexOf(old.id),ids.length,direction,state.shuffle)];
     let item;
     try { item = await resolveOne(id); }
     catch { report('resume-error'); }
@@ -476,7 +515,7 @@ export function install(rawCatalog) {
     if (state.shuffle) {
       if (remembered) stack.pop();
       const record = direction < 0 ? forward : history;
-      record.push(old);
+      record.push(old.id);
       if (record.length > 50) record.shift();
     }
     items.splice(0,items.length,item);
@@ -494,10 +533,11 @@ export function install(rawCatalog) {
     const available = new Map(catalog.index);
     for (const item of imported) available.set(item.id, item);
     const previous = shelf.queue ?? [lastStable, ...imported.filter(i => i.saved).map(i => i.id)];
-    if (active && items.length===1 && previous.includes(active.id)) items.length=0;
-    for (const id of previous) {
+    if (active && items.length===1 && (active.saved || active.stream) && (previous.includes(active.id) || shelf.queue?.length===0)) items.length=0;
+    for (const [index,id] of previous.entries()) {
       const item = available.get(id);
       if (item && !items.includes(item)) items.push(item);
+      if (id && !item) shelf.missing.set(id,index);
     }
     if (!active && state.resume && state.enabled && lastStable && available.has(lastStable)) choose(available.get(lastStable), false, true);
     else {
@@ -515,40 +555,62 @@ export function install(rawCatalog) {
       if (signal.aborted || (!reloading && !ui.nav.open)) return;
       const raw = bridge ? await bridge[method](id) : rawCatalog;
       if(raw?.cancelled)return;
+      if(!raw && bridge) throw new Error('catalog unavailable');
       if (signal.aborted) return;
       const fresh=resources(raw,bridge);
       // Preserve object identity, the decoder and queue order across a metadata refresh.
-      for(const item of [...items]){
-        if(!item.stream)continue;
-        const row=fresh.index.get(item.id);
-        if(!row){
-          if(reloading){removeQueued(item);shelf.forget(item.id);}
-          continue;
-        }
+      const known = new Map(catalog.index);
+      for (const item of items) known.set(item.id,item);
+      if (active) known.set(active.id,active);
+      fresh.items = fresh.items.map(row=>{
+        const item=known.get(row.id);
+        if (!item) return row;
         Object.assign(item,row);
-        fresh.items[fresh.items.indexOf(row)]=item;
         fresh.index.set(item.id,item);
+        return item;
+      });
+      if (reloading) {
+        for (const [key,index] of shelf.missing) {
+          const returned=fresh.index.get(key);
+          if (!returned) continue;
+          items.splice(index,0,returned);
+          shelf.missing.delete(key);
+        }
+        for (const [position,item] of [...items].entries()) {
+          if (!item.stream || fresh.index.has(item.id)) continue;
+          if (method!=='unlink' || item.id!==id) shelf.missing.set(item.id,position);
+          removeQueued(item);
+        }
+        if (method==='unlink' && active?.id===id && !fresh.index.has(id)) choose(items[0],false);
       }
       for(const group of fresh.groups)group.items=group.items.map(row=>fresh.index.get(row.id));
       Object.assign(catalog, fresh);
-      ui.counts(raw?.missing||0,raw?.skipped||0);
+      if(method==='unlink' && !catalog.index.has(id)) shelf.forget(id);
+      ui.counts(raw?.missing||0,raw?.skipped||0,raw?.missingLinks||[]);
+      report('library-ready');
       ui.groups();
       refreshList();
-      if(reloading){saveCollection();ui.notify('媒体库已更新，共 '+catalog.items.length+' 项。');return;}
+      if(reloading){
+        rotate();
+        if (saveCollection()) ui.notify('媒体库已更新，共 '+catalog.items.length+' 项。');
+        return;
+      }
       let rows = [];
       try { rows = await library('list'); }
-      catch { ui.notify('本机副本不可用，仍可浏览原始媒体库。'); }
+      catch { report('storage-error'); ui.notify('本机副本不可用，仍可浏览原始媒体库。'); }
       if (signal.aborted) return;
       if (!ui.nav.open) {
         // Closing while scanning must not unexpectedly start a movie.
         return;
       }
       loaded = true;
-      history.length = forward.length = 0;
       restoreQueue(rows);
       if (collectionDirty) { collectionDirty = false; saveCollection(); }
     } catch {
-      if (!signal.aborted) ui.notify('媒体库连接已中断，请检查启动器状态后重新打开。');
+      if (!signal.aborted) {
+        report('library-error');
+        ui.notify('媒体库操作失败，请检查启动器连接或关联索引。');
+      }
     } finally {
       loading = false;
       if (!signal.aborted) ui.loading(false);

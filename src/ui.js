@@ -6,6 +6,8 @@ import { languages } from './locale.js';
 import logo from './aurora.svg';
 
 const paths = {
+  check:'M4 12l5 5L20 6',
+  star:'M12 3l3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z',
   sliders:'M3 7h5m4 0h9M3 17h10m4 0h4M8 5h4v4H8zM13 15h4v4h-4z',
   refresh:'M4 11a8 8 0 0 1 14-4l2 3m0-6v6h-6M20 13a8 8 0 0 1-14 4l-2-3m0 6v-6h6',
   link:'M10 14l4-4m-2-3 3-3a4 4 0 0 1 6 6l-3 3m-6 4-3 3a4 4 0 0 1-6-6l3-3',
@@ -133,7 +135,7 @@ function range(name, limit, change) {
 function select(name, options, change) {
   const control = el('select', 'codex-aurora-select');
   control.setAttribute('aria-label', name);
-  for (const [value, text] of Object.entries(options)) control.add(new Option(text, value));
+  for (const [value,text] of options instanceof Map ? options : Object.entries(options)) control.add(new Option(text,value));
   control.addEventListener('change', () => change(control.value));
   return control;
 }
@@ -174,7 +176,9 @@ export function createUI(actions, signal, catalog, shelf) {
   if(actions.link)importTools.append(sync,button('link','关联本地文件',actions.link,'关联文件'));
   importTools.append(add);
   header.insertBefore(sections,toggle);
-  header.insertBefore(importTools,toggle);
+  const bar=el('div','ca-library-bar');
+  bar.append(library.tabs,importTools);
+  library.root.prepend(bar);
   for (const type of ['dragenter', 'dragover', 'dragleave', 'drop']) {
     panel.addEventListener(type, e => {
       e.preventDefault();
@@ -186,7 +190,8 @@ export function createUI(actions, signal, catalog, shelf) {
   const listTitle = el('div', 'codex-aurora-row codex-aurora-list-title');
   const count = el('span', 'codex-aurora-grow');
   const interval = select('轮播间隔', intervals, value => actions.set('interval', Number(value)));
-  listTitle.append(count, interval);
+  const clearQueue=button('trash','清空播放队列',actions.clearQueue);
+  listTitle.append(count, interval,clearQueue);
   const queue = el('div', 'codex-aurora-queue');
   const saveQueue = button('add','保存队列为播放列表',() => {
     editor.hidden = false;
@@ -269,22 +274,29 @@ export function createUI(actions, signal, catalog, shelf) {
   const audio=el('div','ca-audio');
   const gain=range('视频音量',100,n=>actions.set('volume',n));
   const meter=el('output');
-  const rate=select('视频倍速',Object.fromEntries(speeds.map(n=>[n,n+'×'])),v=>actions.set('speed',Number(v)));
+  const rate=select('视频倍速',new Map(speeds.map(n=>[n,n+'×'])),v=>actions.set('speed',Number(v)));
   audio.append(gain,meter,rate);
   const audioHint=el('small','ca-audio-hint');
   const extras=el('div','ca-config');
   const hotkeys=actions.keys.editor(el);
   const report=el('p','ca-hint');
+  const missingList=el('div','ca-missing');
   const rules=el('div','ca-paper');
   const shortcuts=el('div','ca-paper');
   const previewHint=el('span','ca-live-label','实时背景');
   const locale=el('button','codex-aurora-btn ca-language','English');
-  rules.append(locale,el('strong','','播放与外观'),advanced,report);
+  rules.append(locale,el('strong','','播放与外观'),advanced,report,missingList);
   shortcuts.append(el('strong','','快捷键'),hotkeys);
   extras.append(rules,shortcuts,previewHint);
   const web=browserPane({el,button},actions,signal);
   const sectionName=el('strong','','正在使用');
-  right.append(sectionName,now,preview,scrub,workspace,audio,audioHint,message,controls,listTitle,queue,saveQueue,editor,help);
+  const launchHud=button('pin','打开悬浮播放器',actions.openHud,'悬浮播放');
+  const playerTitle=el('div','codex-aurora-row ca-player-title');
+  sectionName.classList.add('codex-aurora-grow');
+  playerTitle.append(sectionName,launchHud);
+  const queueBlock=el('div','ca-queue-block');
+  queueBlock.append(listTitle,queue,saveQueue,editor);
+  right.append(playerTitle,now,preview,scrub,workspace,audio,audioHint,message,queueBlock,controls,help);
   let section='library';
   function tab(name) {
     section=name;
@@ -293,20 +305,31 @@ export function createUI(actions, signal, catalog, shelf) {
     importTools.hidden=name!=='library';
     body.hidden=name!=='library';
     extras.hidden=name!=='options';
-    if (name==='options')rules.insertBefore(controls,advanced);
-    else if(controls.parentElement!==right)right.insertBefore(controls,listTitle);
+    if (name==='options') {
+      rules.insertBefore(audio,advanced);
+      rules.insertBefore(controls,advanced);
+    } else if(controls.parentElement!==right) {
+      right.insertBefore(audio,audioHint);
+      right.insertBefore(controls,help);
+    }
     library.visible(nav.open&&name==='library');
     web.show(nav.open&&name==='web');
     panel.scrollTop=0;
     if(nav.open)actions.repaint();
   }
   let warning = '';
+  const shortcutsByButton=new Map([[toggle,['enabled','显示背景']]]);
   function keyLabels(){
     const k=actions.keys.label;
+    for(const [b,[name,title]] of shortcutsByButton){
+      b.title=title+(k(name)?' · '+k(name):'');
+      b.setAttribute('aria-label',b.title);
+    }
     launch.title='极光炫影'+(k('panel')?' · '+k('panel'):'');
     if (warning) launch.title += ' · ' + warning;
     launch.setAttribute('aria-label',launch.title);
-    help.replaceChildren(el('span','','Ctrl+Alt 播放器'),el('span','',k('peek')+' 透视'),el('span','',k('panel')+' 壁纸库'));
+    help.replaceChildren(el('span','','Ctrl+Alt 播放器'));
+    for (const [key,name] of [['peek','透视'],['panel','壁纸库']]) if(k(key))help.append(el('span','',k(key)+' '+name));
   }
   hotkeys.addEventListener('change',keyLabels);
   keyLabels();
@@ -315,7 +338,11 @@ export function createUI(actions, signal, catalog, shelf) {
   body.append(library.root,right);
   panel.append(header,input,body,web.root,extras);
   tab('library');
-  panel.addEventListener('close', () => {library.visible(false);web.show(false);});
+  panel.addEventListener('close', () => {
+    if (panel.contains(document.activeElement)) document.activeElement.blur();
+    library.visible(false);
+    web.show(false);
+  });
   const hud = el('div', 'codex-aurora-hud codex-aurora-ui');
   hud.hidden = true;
   const top = el('div', 'codex-aurora-row');
@@ -329,14 +356,20 @@ export function createUI(actions, signal, catalog, shelf) {
   const timeRow = el('div', 'codex-aurora-row');
   const seek = range('播放进度', 1000, actions.seek);
   const time = el('span');
-  timeRow.append(seek, time);
+  const rotation=el('progress','ca-rotation');
+  rotation.setAttribute('aria-label','轮播进度');
+  timeRow.append(seek,rotation,time);
   const buttons = el('div', 'codex-aurora-row');
   const mute = button('mute', '取消静音', actions.mute);
   const play = button('play', '播放', actions.pause);
   const volume = range('音量', 100, value => actions.set('volume', value));
-  const speed = select('播放速度', Object.fromEntries(speeds.map(n => [n, n + '×'])), v => actions.set('speed', Number(v)));
-  buttons.append(button('prev', '上一项 · Alt+3', () => actions.step(-1)), play,
-    button('next', '下一项 · Alt+2', () => actions.step(1)), mute, volume, speed);
+  const speed = select('播放速度', new Map(speeds.map(n => [n, n + '×'])), v => actions.set('speed', Number(v)));
+  const prev=button('prev','上一项',()=>actions.step(-1));
+  const next=button('next','下一项',()=>actions.step(1));
+  buttons.append(prev,play,next,mute,volume,speed);
+  for(const [b,name,title] of [[pin,'pin','固定播放器'],[peek,'peek','透视观影'],[prev,'prev','上一项'],[next,'next','下一项']])
+    shortcutsByButton.set(b,[name,title]);
+  keyLabels();
   const optionsRow=el('div','codex-aurora-row');
   const hudLayout=select('播放器布局',layouts,value=>actions.set('layout',value));
   const shuffle=button('refresh','切换随机轮播',()=>actions.toggle('shuffle'),'随机');
@@ -345,13 +378,22 @@ export function createUI(actions, signal, catalog, shelf) {
   const remaining=el('span','codex-aurora-grow');
   optionsRow.append(hudLayout,shuffle,remaining,backward,ahead);
   hud.append(top, timeRow, buttons,optionsRow);
-  let ticker;
-  function countdown(seconds) {
-    clearInterval(ticker);remaining.textContent='';
-    if(!seconds)return;
-    const end=Date.now()+seconds*1000;
-    const tick=()=>{remaining.textContent=timecode(Math.max(0,(end-Date.now())/1000));};
-    tick();ticker=setInterval(tick,1000);
+  hud.addEventListener('pointerup',e=>{
+    if (e.target.matches('input[type=range]')) e.target.blur();
+  });
+  let ticker, countdownText='';
+  function countdown(interval,left,deadline) {
+    clearInterval(ticker);
+    const tick=()=>{
+      const ms=deadline ? Math.max(0,deadline-Date.now()) : left;
+      rotation.max=interval/1000 || 1;
+      rotation.value=interval ? Math.max(0,Math.floor((interval-ms)/1000)) : 0;
+      countdownText=interval ? timecode(Math.ceil(ms/1000)) : '—';
+      remaining.textContent=interval && !seek.hidden ? countdownText : '';
+      if (seek.hidden) time.textContent=countdownText;
+    };
+    tick();
+    if(deadline)ticker=setInterval(tick,1000);
   }
   signal.addEventListener('abort',()=>clearInterval(ticker),{once:true});
   const back = button('close', '退出透视', actions.peek, '退出预览 · Esc');
@@ -365,6 +407,8 @@ export function createUI(actions, signal, catalog, shelf) {
     library.update(imported,items,active);
     now.textContent = active?.file.name || '点击左侧封面应用壁纸';
     count.textContent = '队列  ·  ' + items.length;
+    clearQueue.disabled=!items.length && !shelf.missing.size;
+    launchHud.disabled=!active;
     // Selection, playback and favorite changes should not rebuild a long queue.
     if (items.length === rendered?.length && items.every((item,i) =>
         item === rendered[i].item && item.saved === rendered[i].saved && item.busy === rendered[i].busy)) {
@@ -415,7 +459,18 @@ export function createUI(actions, signal, catalog, shelf) {
       keyLabels();
       message.textContent = text;
     },
-    list, panel, hud, nav, preview, web, tab, countdown, counts(missing,skipped){
+    list, panel, hud, nav, preview, web, tab, countdown, counts(missing,skipped,links){
+      missingList.replaceChildren();
+      for (const item of links) {
+        const row=el('div','codex-aurora-row');
+        const remove=button('trash','取消失效关联',()=>{
+          if(remove.dataset.armed==='yes') actions.unlink(item);
+          else {remove.dataset.armed='yes';remove.textContent='确认移除';}
+        },'取消关联');
+        remove.onblur=()=>{delete remove.dataset.armed;remove.replaceChildren(icon('trash'),'取消关联');};
+        row.append(el('span','codex-aurora-grow',item.name),remove);
+        missingList.append(row);
+      }
       report.textContent='源文件缺失 '+missing+' 项 · 已跳过 '+skipped+' 个不支持的项目';
     }, sample:library.sample, groups:library.groups, loading:library.loading,
     show() { if (nav.show()) tab(section); },
@@ -427,9 +482,13 @@ export function createUI(actions, signal, catalog, shelf) {
       pressed(peek, s.peek);
       back.hidden = !s.peek;
       launch.hidden = s.peek || nav.open || web.interactive;
-      hud.hidden = nav.open || web.active || !current || !s.enabled || !(s.pinned || s.held);
+      hud.hidden = nav.open || web.interactive || (web.active ? !video : !current) || !s.enabled || !(s.pinned || s.held);
+      // Chromium can keep focus on a hidden button until the next paint.
+      if (hud.hidden && hud.contains(document.activeElement)) document.activeElement.blur();
+      prev.hidden=next.hidden=hudLayout.hidden=shuffle.hidden=web.active;
+      launchHud.disabled=!s.enabled || (web.active ? !video : !current);
       scrub.hidden = !video;
-      pauseButton.disabled=!current;
+      pauseButton.disabled=web.active?!video:!current;
       muteButton.disabled=!video;
       gain.value=s.volume;rate.value=s.speed;
       meter.textContent=s.muted?'已静音':s.volume+'%';
@@ -439,8 +498,9 @@ export function createUI(actions, signal, catalog, shelf) {
       pressed(shuffle,s.shuffle);
       updateIcon(pauseButton,s.paused?'play':'pause',s.paused?'继续视频':'暂停视频');
       updateIcon(muteButton,s.muted?'mute':'sound',s.muted?'开启视频声音':'关闭视频声音');
-      track.textContent = current?.file.name || '';
-      for (const control of [timeRow, volume, mute, speed]) control.hidden = !video;
+      track.textContent = web.active ? '网页背景' : current?.file.name || '';
+      rotation.hidden=!!video;
+      for (const control of [seek, volume, mute, speed]) control.hidden = !video;
       updateIcon(play, s.paused ? 'play' : 'pause', s.paused ? '播放' : '暂停');
       updateIcon(mute, s.muted ? 'mute' : 'sound', s.muted ? '取消静音' : '静音');
       volume.value = s.volume;
@@ -459,7 +519,8 @@ export function createUI(actions, signal, catalog, shelf) {
       else audioHint.textContent='';
       const duration = video?.duration;
       seek.value = progress.value = duration ? video.currentTime / duration * 1000 : 0;
-      time.textContent = elapsed.textContent = timecode(video?.currentTime) + ' / ' + timecode(duration);
+      elapsed.textContent=timecode(video?.currentTime)+' / '+timecode(duration);
+      time.textContent=video ? elapsed.textContent : countdownText;
     },
     destroy() {
       library.visible(false);

@@ -9,12 +9,12 @@ export function resources(raw, bridge) {
     index.set(row.id, {
       id:row.id, kind:row.kind, stream:bridge ? true : row.stream, poster:bridge ? !!row.poster : valid(row.poster) ? row.poster : '',
       open:bridge ? signal=>bridge.file(row.id,signal) : null,
-      file:{name:String(row.name), size:row.size}, source:row.source
+      file:{name:String(row.name), size:row.size}, source:row.source, original:row.original, linked:row.linked || row.source==='Linked'
     });
   }
   const items = [...index.values()].sort((a,b) => Number(b.id===raw.current)-Number(a.id===raw.current));
   const groups = (raw?.groups || []).map(group => ({
-    title:String(group.name), items:group.ids.map(id=>index.get(id)).filter(Boolean)
+    source:group.source==='Steam'?'Steam':'Aurora', title:String(group.name), items:group.ids.map(id=>index.get(id)).filter(Boolean)
   }));
   return { items, index, groups, bridge };
 }
@@ -46,7 +46,7 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
   find.type = 'search';
   find.placeholder = '搜索壁纸';
   find.setAttribute('aria-label','搜索壁纸');
-  const options = {all:'全部类型',steam:'Steam',video:'视频',image:'图片',local:'我的导入',linked:'本地关联'};
+  const options = {all:'全部类型',aurora:'AGY Aurora',steam:'Steam',queue:'当前队列',video:'视频',image:'图片',local:'我的导入',linked:'本地关联'};
   const group = select('筛选壁纸或播放列表',options,() => {
     if (group.value.startsWith('list-') || group.value.startsWith('mine-')) {
       section = 'all';
@@ -56,13 +56,22 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
   });
   group.append(custom);
   function groups() {
-    group.querySelector('[data-agy]')?.remove();
-    if (!catalog.groups.length) return;
-    const external = el('optgroup');
-    external.dataset.agy='';
-    external.label = 'AGY 播放列表';
-    catalog.groups.forEach((g,i) => external.append(new Option(g.title + ' · ' + g.items.length, 'list-'+i)));
-    group.append(external);
+    clear();
+    const selected=group.selectedOptions[0]?.dataset.group;
+    for (const old of group.querySelectorAll('[data-origin]')) old.remove();
+    for (const [source,label] of [['Aurora','AGY 播放列表'],['Steam','Steam 播放列表']]) {
+      const section=el('optgroup');
+      section.label=label;
+      section.dataset.origin=source;
+      catalog.groups.forEach((g,i)=>{
+        if (g.source!==source) return;
+        const option=new Option(g.title.replace(/^Steam: /i,'')+' · '+g.items.length,'list-'+i);
+        option.dataset.group=JSON.stringify([source,g.title,g.items.map(x=>x.id)]);
+        section.append(option);
+        if (selected===option.dataset.group) option.selected=true;
+      });
+      if (section.childElementCount) group.append(section);
+    }
   }
   const play = button('play','播放当前分组',()=>actions.playGroup(rows),'播放这组');
   bar.append(group,find,play);
@@ -100,7 +109,13 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
     }
   };
   renameBox.onblur=()=>renameBox.hidden=true;
-  meta.append(counter,stat,star,replace,rename,renameBox,remove);
+  const clearRecent=button('trash','清空最近播放',actions.clearRecent,'清空最近');
+  let sorting=false;
+  const sort=button('grip','调整媒体顺序',()=>{
+    sorting=!sorting;
+    refresh(false);
+  },'排序');
+  meta.append(counter,stat,sort,clearRecent,star,replace,rename,renameBox,remove);
   const grid = el('div','ca-grid');
   const pagination = el('div','ca-pager');
   const prev = button('prev','上一页',()=>{ page--; paint(); });
@@ -161,12 +176,12 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
     const signal=controller.signal;
     for(const item of visible){
       if(signal.aborted)return;
-      if(!item.open || item.poster || item.kind!=='video' || samples.has(item))continue;
+      if(!needsFrame(item))continue;
       const probe=document.createElement('video');
       probe.muted=true;
       let url;
       try{
-        const file=await item.open(signal);
+        const file=item.open ? await item.open(signal) : item.file;
         if(signal.aborted)return;
         await new Promise((resolve,reject)=>{
           const end=err=>{
@@ -192,6 +207,10 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
       }
     }
   }
+  function needsFrame(item) {
+    return item.kind==='video' && !item.poster && (item.open || !item.stream) && !samples.has(item)
+      && !(item===selected && !item.stream && document.querySelector('.codex-aurora-wall video'));
+  }
   function paint() {
     if (!open) return;
     const pages = Math.max(1, Math.ceil(rows.length / batch));
@@ -204,6 +223,11 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
     stat.textContent = (catalog.groups.length + shelf.groups.size) + ' 个播放列表';
     star.hidden=replace.hidden=rename.hidden=remove.hidden=!group.value.startsWith('mine-');
     star.setAttribute('aria-pressed',String(shelf.starred.has(group.value.slice(5))));
+    clearRecent.hidden = section!=='recent' || !shelf.recent.length;
+    sort.hidden = section!=='all' || group.value!=='all' || !!find.value.trim() || rows.length<2;
+    if (sort.hidden) sorting=false;
+    sort.setAttribute('aria-pressed',String(sorting));
+    grid.toggleAttribute('data-sort',sorting);
     play.disabled = !rows.length;
     rotate.hidden=!(group.value.startsWith('mine-')||group.value.startsWith('list-'));
     rotate.disabled=rows.length<2;
@@ -238,15 +262,27 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
       tile.append(el('span','ca-kind',item.kind==='video' ? '视频' : '图片'));
       if (item.open && item.poster) tiles.set(item.id,tile);
       else if (typeof item.poster==='string' && item.poster) thumbnail(tile,item.poster);
-      else if (!item.stream && item.kind==='image' && item.file.size < 16*1024*1024) thumbnail(tile,item.file);
+      else if (!item.stream && item.kind==='image') thumbnail(tile,item.file);
       else if (samples.has(item)) tile.querySelector('.ca-kind').before(samples.get(item));
       apply.append(tile,el('span','ca-name',item.file.name));
-      const plus=button('add','加入播放队列',()=>actions.enqueue(item));
+      const plus=button('add','加入播放队列',()=>queued.includes(item)?actions.remove(item):actions.enqueue(item));
       plus.classList.add('ca-enqueue');
       const heart=button('heart','收藏壁纸',()=>actions.favorite(item));
       heart.classList.add('ca-favorite');
       card.append(apply,plus,heart);
-      if (!item.stream || item.source==='Linked') {
+      const moves=el('div','ca-moves');
+      for(const [delta,label,glyph] of [[-1,'向前移动','prev'],[1,'向后移动','next']]){
+        const move=button(glyph,label,()=>{
+          const i=rows.indexOf(item), j=i+delta;
+          if (!rows[j]) return;
+          [rows[i],rows[j]]=[rows[j],rows[i]];
+          page=Math.floor(j/batch);
+          actions.reorder(rows);
+        });
+        moves.append(move);
+      }
+      card.append(moves);
+      if (!item.stream || item.linked) {
         const forget=button('trash',item.stream?'取消文件关联':'移除导入项及已保存的副本',()=>{
           if (forget.dataset.armed === 'yes') item.stream ? actions.unlink(item) : actions.forget(item);
           else {
@@ -264,15 +300,31 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
       grid.append(card);
     }
     void loadPosters(tiles);
-    if(visible.some(i=>i.open&&!i.poster&&i.kind==='video'))void missingPreviews(visible,posterLoad??=new AbortController());
+    if (visible.some(needsFrame)) {
+      const controller=posterLoad??=new AbortController();
+      queueMicrotask(()=>missingPreviews(visible,controller));
+    }
     syncCards();
   }
   function syncCards() {
     const ids = new Set(queued.map(i=>i.id));
+    let pos=page*batch;
     for (const card of grid.children) {
       const id=card.dataset.id;
       card.querySelector('.ca-apply').setAttribute('aria-pressed',String(id===selected?.id));
-      card.querySelector('.ca-enqueue').disabled=ids.has(id);
+      const inQueue=ids.has(id);
+      const toggle=card.querySelector('.ca-enqueue');
+      toggle.title=inQueue?'移出当前队列':'加入播放队列';
+      toggle.setAttribute('aria-label',toggle.title);
+      if (toggle.getAttribute('aria-pressed')!==String(inQueue)) {
+        toggle.setAttribute('aria-pressed',String(inQueue));
+        toggle.replaceChildren(icon(inQueue?'check':'add'));
+      }
+      const [left,right]=card.querySelectorAll('.ca-moves button');
+      const favorite=pinned.has(id);
+      left.disabled=!pos || pinned.has(rows[pos-1].id)!==favorite;
+      right.disabled=pos===rows.length-1 || pinned.has(rows[pos+1].id)!==favorite;
+      pos++;
       const heart=card.querySelector('.ca-favorite');
       const liked=shelf.favorites.has(id);
       heart.title=liked?'取消收藏':'收藏壁纸';
@@ -292,23 +344,29 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
       tab.setAttribute('aria-pressed',String(section === filters[i][0]));
       tab.querySelector('span').textContent=sets[i].length;
     });
-    if(section==='all')pool.sort((a,b)=>Number(pinned.has(b.id))-Number(pinned.has(a.id)));
+    if(section==='all') {
+      const positions=new Map(shelf.order.map((id,i)=>[id,i]));
+      pool.sort((a,b)=>(Number(pinned.has(b.id))-Number(pinned.has(a.id))) ||
+        ((positions.get(a.id)??Infinity)-(positions.get(b.id)??Infinity)));
+    }
     if(section==='liked') pool=liked;
     if(section==='recent') pool=recent;
     if(filter==='local') pool=pool.filter(x=>!x.stream);
     if(filter.startsWith('list-')) pool=catalog.groups[Number(filter.slice(5))]?.items || [];
     if(filter.startsWith('mine-')) pool=resolve(shelf.groups.get(filter.slice(5)) || []);
-    if(filter==='linked') pool=pool.filter(x=>x.source==='Linked');
+    if(filter==='queue') pool=section==='all'?[...queued]:pool.filter(x=>queued.includes(x));
+    if(filter==='aurora') pool=pool.filter(x=>x.source==='Aurora');
+    if(filter==='linked') pool=pool.filter(x=>x.linked);
     if(filter==='steam') pool=pool.filter(x=>x.source==='Steam');
     if(['video','image'].includes(filter)) pool=pool.filter(x=>x.kind===filter);
     const term=find.value.trim().toLocaleLowerCase();
-    rows=pool.filter(x=>x.file.name.toLocaleLowerCase().includes(term));
+    rows=pool.filter(x=>x.file.name.toLocaleLowerCase().includes(term) || x.original?.toLocaleLowerCase().includes(term));
     if (reset) page=0;
     paint();
   }
   find.addEventListener('input',refresh);
   function sample(item, video) {
-      if (samples.has(item) || !video.videoWidth) return;
+      if (samples.has(item) || !video.videoWidth || !local.includes(item) && !catalog.index.has(item.id)) return;
       const thumb=el('canvas','ca-thumbnail');
       thumb.width=320;
       thumb.height=195;
@@ -322,7 +380,7 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
       if (i !== -1) grid.children[i].querySelector('.ca-kind').before(thumb);
   }
   return {
-    root, groups,
+    root, groups, tabs,
     loading(on) {
       busy.hidden=!on;
       grid.hidden=on;

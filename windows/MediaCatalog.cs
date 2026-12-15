@@ -13,11 +13,13 @@ namespace CodexAurora {
     internal sealed class MediaItem {
         internal string Id, Name, FilePath, Poster, Kind, Source;
         internal long Bytes;
+        internal bool Managed, Linked;
     }
 
     internal sealed class MediaGroup {
         public string name { get; set; }
         public string[] ids { get; set; }
+        public string source { get; set; }
     }
 
     // Only read public wallpaper metadata. Do not migrate the settings or browsing history.
@@ -49,6 +51,7 @@ namespace CodexAurora {
 
         internal readonly List<MediaItem> Items = new List<MediaItem>();
         internal readonly List<MediaGroup> Groups = new List<MediaGroup>();
+        internal readonly Dictionary<string,string> MissingLinks = new Dictionary<string,string>();
         internal int Skipped, Missing;
         internal string Current;
         readonly Dictionary<string, MediaItem> byFile = new Dictionary<string, MediaItem>(StringComparer.OrdinalIgnoreCase);
@@ -152,36 +155,60 @@ namespace CodexAurora {
                     if (only != null && (file == null || Hash(Path.GetFullPath(file)) != only)) continue;
                     string poster = Local(row.posterPath) ? row.posterPath : Path.Combine(dir, "posters", row.id + ".jpg");
                     var item = Add(file, poster, row.label);
-                    if (item != null) ids[row.id] = item.Id;
+                    if (item != null) {
+                        item.Managed = row.kind == "managed";
+                        ids[row.id] = item.Id;
+                    }
                 } catch { Missing++; }
             }
             ids.TryGetValue(data.activeId ?? "", out Current);
             foreach (var list in data.playlists ?? new Playlist[0]) {
                 if (list == null || list.itemIds == null) continue;
                 var members = list.itemIds.Where(i => i != null && ids.ContainsKey(i)).Select(i => ids[i]).Distinct().ToArray();
-                if (members.Length > 0) Groups.Add(new MediaGroup { name = Text(list.name, "播放列表"), ids = members });
+                if (members.Length == 0) continue;
+                string title = Text(list.name, "播放列表");
+                // AGY stores synchronized Wallpaper Engine lists with this prefix.
+                var steam = title.StartsWith("Steam: ", StringComparison.OrdinalIgnoreCase);
+                Groups.Add(new MediaGroup { name = title, ids = members, source = steam ? "Steam" : "Aurora" });
             }
         }
 
-        static readonly string LinkPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+        internal static readonly string DefaultLinks = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
             "Codex Aurora", "links.json");
 
-        internal static void UpdateLinks(string[] add, string remove) {
-            var paths = new HashSet<string>(Read<string[]>(LinkPath) ?? new string[0], StringComparer.OrdinalIgnoreCase);
+        internal static void UpdateLinks(string linkPath, string[] add, string remove) {
+            var existing = Read<string[]>(linkPath);
+            if (existing == null && File.Exists(linkPath)) throw new IOException("关联索引无法读取，已停止写入。");
+            var paths = new HashSet<string>(existing ?? new string[0], StringComparer.OrdinalIgnoreCase);
             if (remove != null) paths.RemoveWhere(p => p != null && Hash(p) == remove);
             foreach (var path in add) if (ContentType(path) != null) paths.Add(Path.GetFullPath(path));
-            Directory.CreateDirectory(Path.GetDirectoryName(LinkPath));
-            var tmp = LinkPath + ".new";
+            Directory.CreateDirectory(Path.GetDirectoryName(linkPath));
+            var tmp = linkPath + ".new";
             File.WriteAllText(tmp, new JavaScriptSerializer().Serialize(paths.ToArray()), Encoding.UTF8);
-            if (File.Exists(LinkPath)) File.Replace(tmp, LinkPath, null);
-            else File.Move(tmp, LinkPath);
+            if (File.Exists(linkPath)) File.Replace(tmp, linkPath, null);
+            else File.Move(tmp, linkPath);
         }
 
-        void Linked(string only) {
-            foreach (var file in Read<string[]>(LinkPath) ?? new string[0]) {
-                if (String.IsNullOrEmpty(file) || (only != null && Hash(file) != only) || byFile.ContainsKey(file)) continue;
-                var item = Add(file, null, null);
-                if (item != null) item.Source = "Linked";
+        void Linked(string linkPath, string only) {
+            var paths = Read<string[]>(linkPath);
+            if (paths == null) {
+                if (File.Exists(linkPath)) Missing++;
+                return;
+            }
+            foreach (var file in paths) {
+                if (String.IsNullOrWhiteSpace(file)) continue;
+                string id = Hash(file);
+                if (only != null && id != only) continue;
+                MediaItem item;
+                if (!byFile.TryGetValue(file, out item)) {
+                    item = Add(file, null, null);
+                    if (item == null) {
+                        MissingLinks[id] = Text(file.Split('\\','/').Last(), "失效关联");
+                        continue;
+                    }
+                    item.Source = "Linked";
+                }
+                item.Linked = true;
             }
         }
 
@@ -189,6 +216,11 @@ namespace CodexAurora {
             var obj = record as Dictionary<string,object>;
             return obj != null && obj.ContainsKey(key) ? obj[key] : null;
         }
+        void AddSteamGroup(string title, List<string> ids) {
+            if (ids.Count == 0 || Groups.Any(g=>g.source == "Steam" && g.ids.SequenceEqual(ids))) return;
+            Groups.Add(new MediaGroup { name = title, ids = ids.ToArray(), source = "Steam" });
+        }
+
         void SteamGroup(object list, string fallback) {
             var entries = Field(list,"items") as IEnumerable;
             if (entries == null) return;
@@ -198,8 +230,7 @@ namespace CodexAurora {
                 if (byFile.TryGetValue(path.Replace('/','\\'), out m) && !ids.Contains(m.Id)) ids.Add(m.Id);
             }
             var title = "Steam: " + Text(Field(list,"name") as string, fallback);
-            if (ids.Count > 0 && !Groups.Any(g=>g.ids.SequenceEqual(ids) || g.name == title))
-                Groups.Add(new MediaGroup { name = title, ids = ids.ToArray() });
+            AddSteamGroup(title, ids);
         }
         void SteamLists(string root) {
             var data = Read<Dictionary<string,object>>(Path.Combine(root, @"steamapps\common\wallpaper_engine\config.json"));
@@ -214,6 +245,7 @@ namespace CodexAurora {
             if (saved!=null) foreach (var list in saved) SteamGroup(list,"收藏列表");
         }
         internal void ScanSteam(string root, string only = null) {
+            var projects = new List<string>();
             foreach (string rel in new[] { @"steamapps\workshop\content\431960", @"steamapps\common\wallpaper_engine\projects\myprojects" }) {
                 string dir = Path.Combine(root, rel);
                 if (!Local(dir)) continue;
@@ -231,11 +263,14 @@ namespace CodexAurora {
                         string poster = Inside(folder, project.preview);
                         if (!Local(poster)) poster = new[] {"preview.jpg","preview.gif","preview.png","preview.webp"}
                             .Select(name => Path.Combine(folder, name)).FirstOrDefault(Local);
-                        Add(source, poster, project.title);
+                        var item = Add(source, poster, project.title);
+                        if (item != null && only == null && rel.EndsWith("myprojects") && !projects.Contains(item.Id))
+                            projects.Add(item.Id);
                         if (only!=null && Items.Count>0) return;
                     } catch { Missing++; }
                 }
             }
+            AddSteamGroup("Steam: 自建项目", projects);
         }
 
         static IEnumerable<string> SteamRoots() {
@@ -245,6 +280,10 @@ namespace CodexAurora {
                 if (!String.IsNullOrEmpty(steam)) roots.Add(Path.GetFullPath(steam));
             } catch {}
             roots.Add(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Steam"));
+            foreach (string path in new[] { Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Steam"),
+                @"D:\Steam", @"D:\SteamLibrary", @"E:\Steam", @"E:\SteamLibrary" }) {
+                if (Local(path)) roots.Add(path);
+            }
             foreach (string dir in roots.ToArray()) {
                 try {
                     var vdf = Path.Combine(dir, "steamapps", "libraryfolders.vdf");
@@ -261,7 +300,7 @@ namespace CodexAurora {
             return roots;
         }
 
-        internal static MediaCatalog Discover(string only = null) {
+        internal static MediaCatalog Discover(string only = null, string linkPath = null) {
             var catalog = new MediaCatalog();
             var app = Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData);
             string gemini = Environment.GetEnvironmentVariable("AGY_LAB_GEMINI_DIR") ?? Path.Combine(app, @"AGY Lab\gemini");
@@ -275,7 +314,7 @@ namespace CodexAurora {
                 catalog.LoadLibrary(Path.Combine(dir, "wallpapers"),only);
                 if (catalog.Items.Count > 0) break;
             }
-            catalog.Linked(only);
+            catalog.Linked(linkPath ?? DefaultLinks, only);
             if (only==null || catalog.Items.Count==0) {
                 var roots=SteamRoots();
                 foreach(var root in roots) {

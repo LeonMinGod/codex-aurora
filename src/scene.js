@@ -60,7 +60,7 @@ export function createScene({ changed, failed, blocked, samplePoster, report }) 
         mirrorFrame=source.requestVideoFrameCallback(tick);
       };
       mirrorFrame=source.requestVideoFrameCallback(tick);
-    } else if (/\.gif$/i.test(item.file.name)) mirrorJob=setInterval(paintPreview,50);
+    } else if (!config.paused && /\.gif$/i.test(item.file.name)) mirrorJob=setInterval(paintPreview,50);
   }
   const updateMode = () => {
     const fast = item.kind === 'video' && config.smooth;
@@ -122,12 +122,19 @@ export function createScene({ changed, failed, blocked, samplePoster, report }) 
     if (count !== panels) {
       clearFrame();
       panels = count;
+      if (still) {
+        still=null;
+        media.hidden=false;
+      }
       stage.dataset.panels = String(count);
       media.hidden = splitVideo;
       // Keep the decoder mounted when switching layouts to avoid a playback interruption.
       for (const child of [...stage.children]) if (child !== media && child!==still && !child.classList.contains('ca-wings-back')) child.remove();
       if (splitVideo) stage.append(canvas);
-      if (!video) for (let i = 1; i < count; i++) stage.append(media.cloneNode());
+      if (!video) {
+        for (let i = 1; i < count; i++) stage.append(media.cloneNode());
+        freezeImage();
+      }
     }
     if (splitVideo) {
       spare=false;
@@ -146,8 +153,7 @@ export function createScene({ changed, failed, blocked, samplePoster, report }) 
     if (!ready || item.kind!=='image') return;
     if (config.paused && !still) {
       still=document.createElement('canvas');
-      still.width=Math.min(1920,media.naturalWidth);
-      still.height=Math.max(1,Math.round(still.width*media.naturalHeight/media.naturalWidth));
+      [still.width,still.height]=canvasSize(media.naturalWidth,media.naturalHeight,1);
       still.getContext('2d').drawImage(media,0,0,still.width,still.height);
       for (const image of stage.querySelectorAll('img')) {
         const hold=still.cloneNode();
@@ -200,6 +206,7 @@ export function createScene({ changed, failed, blocked, samplePoster, report }) 
       media.removeAttribute('src');
       media.load();
     }
+    if (item?.kind === 'image') media.removeAttribute('src');
     stage.replaceChildren();
     if(handoff)stage.append(handoff);
     else layer.remove();
@@ -217,7 +224,11 @@ export function createScene({ changed, failed, blocked, samplePoster, report }) 
 
   function playback() {
     if (!ready) return;
-    if (item.kind!=='video') { freezeImage(); return; }
+    if (item.kind!=='video') {
+      freezeImage();
+      paintPreview();
+      return;
+    }
     if (media.muted !== config.muted) media.muted = config.muted;
     if (media.volume !== config.volume / 100) media.volume = config.volume / 100;
     if (media.playbackRate !== config.speed) media.playbackRate = config.speed;
@@ -308,7 +319,7 @@ export function createScene({ changed, failed, blocked, samplePoster, report }) 
     if (!item) return;
     layer.style.setProperty('--codex-aurora-shade', options.shade + '%');
     if (!ready) return;
-    if (prev.dock !== options.dock || !layer.isConnected) place();
+    if (prev.dock !== options.dock || !layer.isConnected || (item.kind==='image' && prev.paused!==options.paused)) place();
     updateMode();
     html.toggleAttribute(PEEK, options.peek);
     if (prev.dock !== options.dock || prev.layout !== options.layout || prev.smooth !== options.smooth || prev.economy!==options.economy || prev.align!==options.align) {

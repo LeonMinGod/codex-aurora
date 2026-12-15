@@ -3,6 +3,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createInterface } from 'node:readline';
+import { mkdtemp, writeFile, unlink, rmdir } from 'node:fs/promises';
 import { chromium } from 'playwright-core';
 import assert from 'node:assert/strict';
 
@@ -40,13 +41,13 @@ async function serve(page,probe) {
   }
   await session.detach();
 }
-async function attach(p,resuming=false) {
+async function attach(p,resuming=false,index) {
   await p.evaluate(()=>{
     Aurora.uninstall();
     window.cspErrors=0;
     document.addEventListener('securitypolicyviolation',()=>window.cspErrors++);
   });
-  child=spawn(exe,['--pipe'], {windowsHide:true,stdio:['pipe','pipe','inherit']});
+  child=spawn(exe,index ? ['--pipe',index] : ['--pipe'], {windowsHide:true,stdio:['pipe','pipe','inherit']});
   running=serve(p,child);
   running.catch(e=>console.error('channel failure',e.name));
   await p.waitForSelector('.codex-aurora-launch');
@@ -90,6 +91,13 @@ try {
     if(page+1<Math.ceil(count/12)) await p.getByTitle('下一页',{exact:true}).click();
   }
   console.log('loaded',count,'resources,',posters,'decoded posters,',catalog.groups.length,'groups, largest batch',largest);
+  for(const source of ['Aurora','Steam']) {
+    const groups=catalog.groups.filter(g=>g.source===source);
+    const options=p.locator('.ca-library optgroup[data-origin="'+source+'"] option');
+    assert.equal(await options.count(),groups.length);
+    console.log(source,groups.length,'groups');
+  }
+  assert.ok(catalog.groups.every(g=>['Aurora','Steam'].includes(g.source)));
   assert.equal(posters,catalog.rows.filter(i=>i.poster).length);
   assert.equal(await p.locator('video').count(),0);
   step='playlists';
@@ -134,6 +142,53 @@ try {
   await detach(p);
   assert.equal(violations,0);
   console.log('uninstalled, 0 image/media policy violations');
+
+  // A separate browser profile and an isolated link index never change the user's library.
+  step='local fixture';
+  const dir=await mkdtemp(resolve('dist/qa-links-'));
+  const file=join(dir,'sample.gif'),index=join(dir,'links.json');
+  const bytes=Buffer.from('R0lGODlhAQABAIAAAOaSsgAAACH5BAEAAAAALAAAAAABAAEAAAICRAEAOw==','base64');
+  await writeFile(file,bytes);
+  await writeFile(index,JSON.stringify([file]));
+  const local=await browser.newPage();
+  local.setDefaultTimeout(12000);
+  try {
+    await local.goto(preview);
+    await attach(local,false,index);
+    await local.locator('.codex-aurora-launch').click();
+    await local.waitForSelector('.ca-library[aria-busy=false]');
+    await local.getByLabel('筛选壁纸或播放列表').selectOption('linked');
+    await local.locator('.ca-apply').click();
+    await local.waitForSelector('.codex-aurora-wall img');
+    for(const source of ['linked','saved']){
+      step=source+' restore';
+      const before=scans,previous=resumes;
+      await detach(local);
+      await local.reload();
+      await attach(local,true,index);
+      await local.waitForSelector('.codex-aurora-wall img');
+      assert.equal(scans,before);
+      assert.equal(resumes,previous+(source==='linked'?1:0));
+      const selected=await local.evaluate(()=>JSON.parse(localStorage.getItem('codex-aurora.preferences.v1')).selected);
+      assert.equal(selected.startsWith('lib-'),source==='linked');
+      assert.equal(await local.locator('.ca-card').count(),0);
+      console.log(source,'recovered with no full scan');
+      if (source==='linked'){
+        await local.locator('.codex-aurora-launch').click();
+        await local.waitForSelector('.ca-library[aria-busy=false]');
+        await local.locator('input[type=file]').setInputFiles({name:'saved.gif',mimeType:'image/gif',buffer:bytes});
+        await local.getByTitle('保存到本机，下次自动加载').click();
+        await local.waitForSelector('[title="取消本地保存"]');
+      }
+    }
+    await detach(local);
+    assert.equal(violations,0);
+  } finally {
+    await local.close();
+    await unlink(index);
+    await unlink(file);
+    await rmdir(dir);
+  }
 } catch(error) {
   console.error('Library integration failed',step,error.name,error.stack?.split('\n').filter(s=>s.includes('scripts/check-library.mjs')).at(-1)?.match(/:\d+:\d+/)?.[0] || '');
   process.exitCode=1;

@@ -7,7 +7,7 @@ export const defaults = {
   interval: 0, shuffle: false, volume: 35, muted:false, speed: 1, pauseOnBlur: false, pauseHidden:true, reduceMotion:true, smooth: true,
   economy:false, align:50, resume:true, smartEmbed:true
 };
-export const speeds = [0.5, 0.75, 1, 1.25, 1.5, 2];
+export const speeds = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 export const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 
 export function preferences(value) {

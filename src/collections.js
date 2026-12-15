@@ -16,16 +16,27 @@ export function collections() {
   }
   const starred=new Set((Array.isArray(raw?.starred)?raw.starred:[]).filter(key=>groups.has(key)));
   const favorites = new Set(ids(raw?.favorites));
-  let recent = ids(raw?.recent).slice(0, 32);
+  let recent = ids(raw?.recent).slice(0, 50);
+  let order = ids(raw?.order);
   const queue = Array.isArray(raw?.queue) ? ids(raw.queue) : null;
+  const missing = new Map();
   return {
-    favorites, groups, queue, starred,
+    favorites, groups, queue, starred, missing,
+    get order() { return order; },
+    reorder(rows) {
+      const sorted = rows.map(r=>r.id);
+      const visible = new Set(sorted);
+      order = sorted.concat(order.filter(id=>!visible.has(id)));
+    },
+    clearRecent() { recent = []; },
     get recent() { return recent; },
     remember(item) {
-      if (item) recent = [item.id, ...recent.filter(id => id !== item.id)].slice(0, 32);
+      if (item) recent = [item.id, ...recent.filter(id => id !== item.id)].slice(0, 50);
     },
     forget(id) {
+      missing.delete(id);
       favorites.delete(id);
+      order = order.filter(key => key !== id);
       recent = recent.filter(key => key !== id);
       for (const [title, members] of groups) {
         const rest = members.filter(key => key !== id);
@@ -36,9 +47,14 @@ export function collections() {
     save(items, imported) {
       const temporary = new Set(imported.filter(i => !stable(i)).map(i => i.id));
       const keep = id => !temporary.has(id);
+      const queueIds = items.filter(stable).map(i=>i.id);
+      for (const [id,index] of missing) {
+        if (!queueIds.includes(id)) queueIds.splice(index,0,id);
+      }
       const data = {
         favorites: [...favorites].filter(keep), recent: recent.filter(keep),
-        queue: items.filter(stable).map(i => i.id),
+        order: order.filter(keep),
+        queue: queueIds,
         groups: [...groups].map(([title, members]) => ({title, members: members.filter(keep)}))
           .filter(g => g.members.length),
         starred:[...starred].filter(name=>groups.has(name))

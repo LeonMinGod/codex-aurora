@@ -2,6 +2,14 @@
 const names={
   '极光炫影':'Aurora','壁纸库':'Library','网页背景':'Web','设置与热键':'Settings & keys','返回会话':'Back to chat',
   '背景':'Wallpaper','关联文件':'Link files','导入本地文件':'Import files','同步':'Sync','播放与外观':'Playback & appearance',
+  '排序':'Reorder','向前移动':'Move earlier','向后移动':'Move later','调整媒体顺序':'Reorder media',
+  '当前队列':'In queue','清空播放队列':'Clear queue','清空最近':'Clear recent','清空最近播放':'Clear recent',
+  '悬浮播放':'Pop out','打开悬浮播放器':'Show floating player','网页悬浮播放':'Show floating player',
+  '继续上次网页':'Resume last page','重新加载网页':'Reload page','刷新':'Reload','轮播进度':'Rotation progress',
+  '置顶书签':'Pin bookmark','取消置顶书签':'Unpin bookmark','重命名书签':'Rename bookmark','书签名称':'Bookmark name',
+  '取消关联':'Unlink','取消失效关联':'Remove missing link','移出当前队列':'Remove from queue','确认移除':'Confirm',
+  '播放速度':'Speed','视频倍速':'Playback speed','网页背景会暂停本地壁纸。若站点拒绝播放，可点「外部打开」。':'Web mode pauses local playback. If blocked, open the page externally.',
+  '我的播放列表':'My playlists','AGY 播放列表':'AGY playlists','Steam 播放列表':'Steam playlists',
   '媒体库':'All media','我的收藏':'Favorites','最近播放':'Recent','全部类型':'All types','我的导入':'Imports','本地关联':'Linked',
   '搜索壁纸':'Search wallpapers','播放这组':'Play group','轮播这组':'Rotate group','删除列表':'Delete','重命名':'Rename','保存当前列表':'Update list',
   '正在使用':'Now playing','点击左侧封面应用壁纸':'Select a wallpaper','视频':'Video','图片':'Image','预览':'Preview','开启视频声音':'Unmute','关闭视频声音':'Mute',
@@ -28,20 +36,21 @@ function translation(s){
     .replace(/^(\d+) 项$/,'$1 items').replace(/^(\d+) 个播放列表$/,'$1 playlists')
     .replace(/^(\d+) 分钟$/,'$1 min').replace(/^(\d+) 小时$/,'$1 h').replace(/^(\d+) 秒$/,'$1 s')
     .replace(/^源文件缺失 (\d+) 项 · 已跳过 (\d+) 个不支持的项目$/,'Missing $1 · Skipped $2')
-    .replace('最近掉帧','dropped').replace('极光炫影 ·','Aurora ·');
+    .replace('极光炫影 ·','Aurora ·').replace(/^固定播放器 ·/,'Pin player ·').replace(/^透视观影 ·/,'Peek ·')
+    .replace(/^上一项 ·/,'Previous ·').replace(/^下一项 ·/,'Next ·').replace(/^显示背景 ·/,'Wallpaper ·');
 }
 export function languages(roots,toggle,signal){
   const originals=new WeakMap();
   let en=false;
   function process(node){
     if(node.nodeType===3){
-      if(node.parentElement?.closest('.ca-name,.ca-playing,.codex-aurora-track,.codex-aurora-hud b,optgroup,.ca-web-links button'))return;
+      if(node.parentElement?.closest('.ca-name,.ca-playing,.codex-aurora-track,.codex-aurora-hud b,optgroup,.ca-web-links button.codex-aurora-grow,.ca-missing span'))return;
       const previous=originals.get(node);
       const old=previous?.value===node.data ? previous.raw : node.data;
       const value=en?translation(old):old;
       if(node.data!==value){ originals.set(node,{raw:old,value});node.data=value; }
     }else if(node.nodeType===1){
-      for(const attr of ['placeholder','title','aria-label']){
+      for(const attr of ['placeholder','title','aria-label','label']){
         const a=node.getAttributeNode(attr);
         if(!a || node.closest('.codex-aurora-track,.ca-apply'))continue;
         const prev=originals.get(a);

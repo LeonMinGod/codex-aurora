@@ -8,7 +8,7 @@ using System.Threading.Tasks;
 namespace CodexAurora {
     // The test runner forwards only the fixed production media operations to an isolated browser.
     sealed class TestChannel : MediaBridge {
-        internal TestChannel() : base(null, new MediaSource()) {}
+        internal TestChannel(string index) : base(null, new MediaSource(index)) {}
         protected override Task<string> Exchange(string request, CancellationToken token) {
             Console.WriteLine(request);
             var response = Console.ReadLine();
@@ -19,9 +19,10 @@ namespace CodexAurora {
 
     static class CatalogProbe {
         static int Main(string[] args) {
-            if (args.Length==1 && args[0]=="--pipe" && Console.IsOutputRedirected && Console.IsInputRedirected) {
+            if ((args.Length==1 || args.Length==2) && args[0]=="--pipe" && Console.IsOutputRedirected && Console.IsInputRedirected) {
                 Console.OutputEncoding = Console.InputEncoding = new System.Text.UTF8Encoding(false);
-                using (var channel = new TestChannel()) {
+                var index = args.Length==2 ? args[1] : null;
+                using (var channel = new TestChannel(index)) {
                     try {
                         channel.Install(false, File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"Aurora.js")), CancellationToken.None).GetAwaiter().GetResult();
                         channel.Pump(CancellationToken.None).GetAwaiter().GetResult();

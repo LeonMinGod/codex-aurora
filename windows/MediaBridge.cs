@@ -37,16 +37,20 @@ namespace CodexAurora {
     // The index belongs to the launched window, so a reconnect can resume outstanding jobs.
     internal sealed class MediaSource {
         MediaCatalog catalog;
+        readonly string linkPath;
+        internal MediaSource(string linkPath = null) { this.linkPath = linkPath ?? MediaCatalog.DefaultLinks; }
         internal object Scan(string id = null) {
             if (id != null && !System.Text.RegularExpressions.Regex.IsMatch(id, "^lib-[a-fA-F0-9]{32}$")) return null;
-            var result = MediaCatalog.Discover(id);
+            var result = MediaCatalog.Discover(id, linkPath);
             if (id == null || catalog == null) catalog = result;
             else if (result.Items.Count == 1 && !catalog.Items.Any(i=>i.Id==id)) catalog.Items.Add(result.Items[0]);
             return new {
                 current = result.Current, groups = result.Groups, skipped = result.Skipped, missing = result.Missing,
+                missingLinks = result.MissingLinks.Select(p => new { id = p.Key, name = p.Value }).ToArray(),
                 rows = result.Items.Select(m => new {
                     id = m.Id, name = m.Name, kind = m.Kind, source = m.Source,
-                    size = m.Bytes, poster = m.Poster != null
+                    size = m.Bytes, poster = m.Poster != null, linked = m.Linked,
+                    original = m.Managed ? null : Path.GetFileName(m.FilePath)
                 }).ToArray()
             };
         }
@@ -72,10 +76,10 @@ namespace CodexAurora {
                     picker.Start();
                     while (!picker.Join(150)) token.ThrowIfCancellationRequested();
                     if (selected == null || token.IsCancellationRequested) return new { cancelled=true };
-                    MediaCatalog.UpdateLinks(selected,null);
+                    MediaCatalog.UpdateLinks(linkPath, selected,null);
                 } else {
-                    if (!catalog.Items.Any(m=>m.Id==remove && m.Source=="Linked")) return null;
-                    MediaCatalog.UpdateLinks(new string[0],remove);
+                    if (!catalog.MissingLinks.ContainsKey(remove) && !catalog.Items.Any(m=>m.Id==remove && m.Linked)) return null;
+                    MediaCatalog.UpdateLinks(linkPath, new string[0],remove);
                 }
                 return Scan();
             } catch (IOException) { return null; }
@@ -102,20 +106,32 @@ namespace CodexAurora {
         readonly byte[] buffer = new byte[8192];
         int serial;
 
-        internal volatile string Status;
+        volatile string playback, libraryError, storageError;
+        internal string Status {
+            get { return libraryError ?? storageError ?? playback; }
+            private set { playback = value; }
+        }
         static readonly HashSet<string> Events = new HashSet<string> {
             "config-new","config-read","config-error","config-write-error","resume-on","resume-off",
             "enabled","disabled","selection-present","selection-empty","resume-start","resume-missing",
             "resume-error","match-Aurora","match-Linked","match-Steam","match-saved","file-error",
             "video-ready","image-ready","playing","playing-muted","autoplay-muted","paused",
             "play-blocked","play-policy","play-error","decode-1","decode-2","decode-3","decode-4",
-            "wall-reattached","audio-adjusted","hold-user","hold-minimized","hold-blur","hold-none"
+            "wall-reattached","audio-adjusted","library-error","storage-error","library-ready","storage-ready","hold-user","hold-minimized","hold-blur","hold-none"
         };
         bool soundBlocked;
+        string hold;
         void Record(string code) {
-            if (socket == null || !Events.Contains(code)) return;
-            Diagnostics.Write(code);
+            if (!Events.Contains(code)) return;
+            if (socket != null) Diagnostics.Write(code);
+            if (code.StartsWith("hold-", StringComparison.Ordinal)) {
+                hold = code == "hold-none" ? null : code;
+            }
             switch (code) {
+                case "library-error": libraryError = "媒体库操作失败，请检查目录或关联索引。"; break;
+                case "storage-error": storageError = "本机存储失败，请检查空间和权限。"; break;
+                case "library-ready": libraryError = null; break;
+                case "storage-ready": storageError = null; break;
                 case "resume-start": Status = "正在匹配上次壁纸…"; break;
                 case "resume-off": Status = "已关闭启动恢复。"; break;
                 case "disabled": Status = "背景已关闭。"; break;
@@ -129,9 +145,27 @@ namespace CodexAurora {
                 case "autoplay-muted": soundBlocked = true; break;
                 case "playing-muted": Status = soundBlocked ? "系统限制有声自动播放，已静音播放。" : "视频正在静音播放。"; break;
                 case "audio-adjusted": case "playing": soundBlocked = false; Status = "视频正在播放。"; break;
-                case "paused": Status = "视频已暂停。"; break;
-                case "hold-minimized": Status = "Codex 已最小化，视频暂停中。"; break;
+                case "hold-user": case "hold-blur": case "hold-minimized": case "paused":
+                    Status = hold == "hold-minimized" ? "Codex 已最小化，播放暂停中。" :
+                        hold == "hold-blur" ? "窗口失焦，播放暂停中。" :
+                        hold == "hold-user" ? "已手动暂停或遵循减少动态。" : "视频已暂停。";
+                    break;
                 case "image-ready": Status = "图片壁纸已显示。"; break;
+            }
+        }
+
+        internal static bool StatusTest() {
+            using (var bridge = new MediaBridge(null, null)) {
+                bridge.Record("hold-blur");
+                bridge.Record("paused");
+                if (bridge.Status == null || !bridge.Status.Contains("失焦")) return false;
+                bridge.Record("library-error");
+                bridge.Record("hold-none");
+                bridge.Record("playing");
+                if (!bridge.Status.Contains("媒体库")) return false;
+                bridge.Record("library-ready");
+                bridge.Record("ignored");
+                return bridge.Status == "视频正在播放。";
             }
         }
 
