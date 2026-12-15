@@ -101,6 +101,7 @@ namespace CodexAurora {
         public string mode { get; set; }
         public string url { get; set; }
         public bool muted { get; set; }
+        public double value { get; set; }
         public int width { get; set; }
         public int height { get; set; }
         public int left { get; set; }

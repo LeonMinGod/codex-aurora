@@ -22,6 +22,7 @@ export function browse(send,url,dock,canvas,onState,onError,muted) {
   let timer,busy=false,closed=false,mode='dock',revision=0;
   const deadline=setTimeout(()=>onError('timeout'),20000);
   const queue=[{op:'open',url}];
+  const playbackOps=new Set(['toggle','volume','speed','jump','seek','unmute']);
   function schedule(delay=0) {
     if(closed || busy)return;
     clearTimeout(timer);
@@ -35,7 +36,7 @@ export function browse(send,url,dock,canvas,onState,onError,muted) {
       if(closed)return;
       if(reply.error){onError(reply.error);return;}
       if(reply.ready)clearTimeout(deadline);
-      onState(reply);
+      if(version===revision || !reply.ready)onState(reply);
       if(!closed && version===revision && mode==='wall' && reply.frame){
         const data=Uint8Array.fromBase64(reply.frame);
         const bitmap=await createImageBitmap(new Blob([data],{type:'image/jpeg'}));
@@ -60,11 +61,17 @@ export function browse(send,url,dock,canvas,onState,onError,muted) {
   return {
     move(next){
       if(mode===next)return;
+      if(next!=='wall'){
+        for(let i=queue.length-1;i>=0;i--)if(playbackOps.has(queue[i].op))queue.splice(i,1);
+      }
       revision++;mode=next;schedule();
     },
-    command(op){
+    command(op,value){
       if(op==='mute')muted=!muted;
-      else queue.push({op});
+      else if(!playbackOps.has(op)||mode==='wall'){
+        if(['volume','speed','seek'].includes(op) && queue.at(-1)?.op===op)queue.pop();
+        queue.push({op,value});
+      }
       schedule();
       return muted;
     },

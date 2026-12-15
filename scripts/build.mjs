@@ -37,6 +37,7 @@ if (process.platform !== 'win32') {
     '/resource:' + resolve('dist/Aurora.png') + ',Aurora.png',
     '/reference:System.Net.Http.dll', '/reference:System.Web.Extensions.dll',
     '/reference:System.Management.dll', '/reference:System.Drawing.dll', '/reference:System.Windows.Forms.dll',
+    '/resource:' + resolve('windows/GuestMedia.js') + ',GuestMedia.js',
     ...webviewSDK(), resolve('windows/WebGuest.cs'), resolve('windows/WebRuntime.cs'),
     resolve('windows/CodexWindow.cs'), resolve('windows/Launcher.cs'),
     resolve('windows/MediaCatalog.cs'), resolve('windows/MediaBridge.cs')

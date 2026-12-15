@@ -8,7 +8,7 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Codex Aurora")]
 [assembly: AssemblyProduct("Codex Aurora")]
-[assembly: AssemblyVersion("0.5.11.0")]
+[assembly: AssemblyVersion("0.5.12.0")]
 
 namespace CodexAurora {
     sealed class Launcher : Form {
@@ -70,10 +70,10 @@ namespace CodexAurora {
         }
 
         static Color Rgb(int r, int g, int b) { return Color.FromArgb(r, g, b); }
-        static readonly Color Paper = Rgb(255,247,250);
-        static readonly Color Ink = Rgb(83,32,56);
-        static readonly Color Muted = Rgb(126,76,99);
-        static readonly Color Rose = Rgb(195,40,105);
+        static readonly Color Paper = Rgb(19,14,20);
+        static readonly Color Ink = Rgb(255,238,247);
+        static readonly Color Muted = Rgb(196,166,184);
+        static readonly Color Rose = Rgb(255,52,142);
         Color indicator = Rose;
 
         static GraphicsPath Rounded(RectangleF bounds, float radius) {
@@ -93,7 +93,7 @@ namespace CodexAurora {
             public ActionButton(string text, int x, int width, bool main) {
                 primary=main;
                 Text=text;
-                Bounds=new Rectangle(x,202,width,44);
+                Bounds=new Rectangle(x,226,width,44);
                 FlatStyle=FlatStyle.Flat;
                 FlatAppearance.BorderSize=0;
                 BackColor=Paper;
@@ -107,14 +107,14 @@ namespace CodexAurora {
                 var g=e.Graphics;
                 g.SmoothingMode=SmoothingMode.AntiAlias;
                 g.Clear(Paper);
-                Color face=!Enabled ? Rgb(246,233,239) : primary ?
-                    (hover ? Rgb(174,24,88) : Rose) : (hover ? Rgb(255,208,226) : Rgb(255,225,237));
-                using(var shape=Rounded(new RectangleF(1,1,Width-2,Height-2),Height*.34f))
+                Color face=!Enabled ? Rgb(49,35,45) : primary ?
+                    (hover ? Rgb(255,108,176) : Rose) : (hover ? Rgb(78,42,64) : Rgb(51,34,47));
+                using(var shape=Rounded(new RectangleF(1,1,Width-2,Height-2),Height*.18f))
                 using(var brush=new SolidBrush(face)) {
                     g.FillPath(brush,shape);
                     if(Focused && ShowFocusCues) using(var pen=new Pen(Ink,1.5f)) g.DrawPath(pen,shape);
                 }
-                TextRenderer.DrawText(g,Text,Font,ClientRectangle,!Enabled ? Muted : primary ? Color.White : Ink,
+                TextRenderer.DrawText(g,Text,Font,ClientRectangle,!Enabled ? Muted : primary ? Color.Black : Ink,
                     TextFormatFlags.HorizontalCenter|TextFormatFlags.VerticalCenter|TextFormatFlags.NoPadding);
             }
         }
@@ -124,8 +124,8 @@ namespace CodexAurora {
                 FlatStyle=FlatStyle.Flat, BackColor=Color.Transparent, ForeColor=Ink,
                 Font=new Font("Segoe MDL2 Assets",11,GraphicsUnit.Pixel) };
             b.FlatAppearance.BorderSize=0;
-            b.FlatAppearance.MouseOverBackColor=glyph=="\uE8BB" ? Rgb(255,169,199) : Rgb(255,195,220);
-            b.FlatAppearance.MouseDownBackColor=Rgb(253,153,194);
+            b.FlatAppearance.MouseOverBackColor=glyph=="\uE8BB" ? Rgb(185,25,90) : Rgb(88,34,60);
+            b.FlatAppearance.MouseDownBackColor=Rgb(125,30,80);
             Controls.Add(b);
             return b;
         }
@@ -145,15 +145,15 @@ namespace CodexAurora {
             FormBorderStyle = FormBorderStyle.None;
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
-            ClientSize = new Size(456, 322);
+            ClientSize = new Size(456, 346);
             BackColor = Paper;
             DoubleBuffered = true;
             Icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
             using (var file = Assembly.GetExecutingAssembly().GetManifestResourceStream("Aurora.png"))
             using (var image = Image.FromStream(file)) logo = new Bitmap(image);
-            monitor = TextAt("正在检测 Codex",48,113,282,27,17,Ink,true);
-            status = TextAt("正在检查本机应用状态…",24,147,408,48,14,Ink,false);
-            TextAt("每 2 秒检测",351,117,84,22,12,Muted,false);
+            monitor = TextAt("正在检测 Codex",48,137,282,27,17,Ink,true);
+            status = TextAt("正在检查本机应用状态…",24,171,408,48,14,Ink,false);
+            TextAt("每 2 秒检测",351,141,84,22,12,Muted,false);
             start = new ActionButton("启动并连接",23,232,true);
             restore = new ActionButton("停用增强",265,168,false);
             Controls.AddRange(new Control[]{start,restore});
@@ -165,7 +165,7 @@ namespace CodexAurora {
                 await Check();
             };
             restore.Click += async (s,e) => await Pause();
-            TextAt("连接时开启本机调试接口，其他本机程序可通过它控制此窗口。\n从托盘完全退出 Codex 后，接口随之关闭。",48,263,388,50,12,Muted,false);
+            TextAt("连接时开启本机调试接口，其他本机程序可通过它控制此窗口。\n从托盘完全退出 Codex 后，接口随之关闭。",48,287,388,50,12,Muted,false);
             var menu = new ContextMenuStrip();
             menu.Items.Add("显示启动器", null, (s, e) => Reveal());
             menu.Items.Add("打开日志目录", null, (s,e) => {
@@ -202,7 +202,7 @@ namespace CodexAurora {
             base.WndProc(ref m);
             if(m.Msg==0x84 && m.Result==(IntPtr)1) { // Let Windows drag the empty header.
                 var point=PointToClient(new Point(unchecked((int)m.LParam.ToInt64())));
-                if(point.Y<98*ClientSize.Width/456) m.Result=(IntPtr)2;
+                if(point.Y<122*ClientSize.Width/456) m.Result=(IntPtr)2;
             }
         }
 
@@ -220,31 +220,40 @@ namespace CodexAurora {
             g.ScaleTransform(scale,scale);
             g.SmoothingMode=SmoothingMode.AntiAlias;
             g.InterpolationMode=InterpolationMode.HighQualityBicubic;
-            using(var blush=new SolidBrush(Rgb(255,220,234)))
-                g.FillRectangle(blush,0,0,456,98);
-            g.DrawImage(logo,266,2,96,96);
-            g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-            using(var title=new Font("Microsoft YaHei UI",25,FontStyle.Bold,GraphicsUnit.Pixel))
-            using(var sub=new Font("Segoe UI",13,GraphicsUnit.Pixel))
-            using(var ink=new SolidBrush(Ink))
-            using(var rose=new SolidBrush(Rgb(150,60,99))) {
-                g.DrawString("极光炫影",title,ink,21,17);
-                g.DrawString("Codex Aurora   ·   v"+Assembly.GetExecutingAssembly().GetName().Version.ToString(3),sub,rose,24,58);
+            using(var glow=new LinearGradientBrush(new Rectangle(0,0,456,122),Rgb(25,11,23),Rgb(122,12,67),12f))
+                g.FillRectangle(glow,0,0,456,122);
+            var clip=g.Save();
+            g.SetClip(new Rectangle(0,0,456,122));
+            using(var beam=new SolidBrush(Rose))
+            using(var rim=new Pen(Rose,2)) {
+                g.FillPolygon(beam,new[]{new Point(260,0),new Point(297,0),new Point(209,122),new Point(172,122)});
+                g.DrawLine(rim,253,0,165,122);
+                g.DrawLine(rim,441,60,395,123);
+                g.DrawLine(rim,447,60,401,123);
             }
-            using(var paper=new SolidBrush(Paper))
-                g.FillRectangle(paper,0,98,456,224);
+            g.DrawImage(logo,198,-43,188,188);
+            g.Restore(clip);
+            g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+            using(var title=new Font("Microsoft YaHei UI",29,FontStyle.Bold,GraphicsUnit.Pixel))
+            using(var sub=new Font("Segoe UI",12,FontStyle.Bold,GraphicsUnit.Pixel))
+            using(var ink=new SolidBrush(Ink))
+            using(var rose=new SolidBrush(Rose)) {
+                g.DrawString("C O D E X   A U R O R A",sub,rose,24,18);
+                g.DrawString("极光炫影",title,ink,20,37);
+                g.DrawString("v"+Assembly.GetExecutingAssembly().GetName().Version.ToString(3),sub,ink,24,85);
+            }
             using(var dot=new SolidBrush(indicator))
             using(var halo=new SolidBrush(Color.FromArgb(32,indicator))) {
-                g.FillEllipse(halo,24,117,18,18);
-                g.FillEllipse(dot,29,122,8,8);
+                g.FillEllipse(halo,24,141,18,18);
+                g.FillEllipse(dot,29,146,8,8);
             }
             using(var pen=new Pen(Muted,1.4f)) {
-                g.DrawArc(pen,29,269,8,10,180,180);
-                g.DrawRectangle(pen,27,274,12,9);
-                g.DrawLine(pen,33,277,33,280);
+                g.DrawArc(pen,29,293,8,10,180,180);
+                g.DrawRectangle(pen,27,298,12,9);
+                g.DrawLine(pen,33,301,33,304);
             }
-            using(var outline=Rounded(new RectangleF(.6f,.6f,454.8f,320.8f),16))
-            using(var edge=new Pen(Rgb(244,184,211))) g.DrawPath(edge,outline);
+            using(var outline=Rounded(new RectangleF(.6f,.6f,454.8f,344.8f),16))
+            using(var edge=new Pen(Rgb(99,47,77))) g.DrawPath(edge,outline);
         }
 
         void Reveal() { Show(); WindowState = FormWindowState.Normal; Activate(); }

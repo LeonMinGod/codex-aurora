@@ -42,6 +42,26 @@ namespace CodexAurora {
         bool disposed, ready, casting, escape;
         string error, frame, host;
         int generation, blocked;
+        readonly System.Diagnostics.Stopwatch clock = System.Diagnostics.Stopwatch.StartNew();
+        long settleAt, sampleAt;
+        sealed class Playback {
+            public bool paused { get; set; }
+            public bool muted { get; set; }
+            public bool denied { get; set; }
+            public int volume { get; set; }
+            public double speed { get; set; }
+            public double currentTime { get; set; }
+            public double duration { get; set; }
+        }
+        Playback playback;
+        async Task ReadPlayback(string command, double value = 0) {
+            int id = generation;
+            string script = "window.__auroraGuestMedia?.(" + json.Serialize(command) + "," + json.Serialize(value) + ")";
+            string data = await view.ExecuteScriptAsync(script);
+            if (id != generation) return;
+            playback = data == "null" ? null : json.Deserialize<Playback>(data);
+            sampleAt = clock.ElapsedMilliseconds + 250;
+        }
 
         internal WebGuest(Func<IntPtr> owner, string folder = null) {
             this.owner = owner;
@@ -138,7 +158,10 @@ namespace CodexAurora {
             };
             receiver = view.GetDevToolsProtocolEventReceiver("Page.screencastFrame");
             receiver.DevToolsProtocolEventReceived += Frame;
-            Navigate(view,url);
+            using (var file = typeof(WebGuest).Assembly.GetManifestResourceStream("GuestMedia.js"))
+            using (var reader = new StreamReader(file))
+                await view.AddScriptToExecuteOnDocumentCreatedAsync(reader.ReadToEnd());
+            if (id == generation) Navigate(view,url);
         }
 
         protected virtual void Navigate(CoreWebView2 page, string url) { page.Navigate(url); }
@@ -190,15 +213,25 @@ namespace CodexAurora {
                 await Open(c.url,c.muted);
             }
             if (view == null || error != null || surface.IsDisposed) return new { error = error ?? "closed" };
+            bool wall = c.mode == "wall" && ready;
+            string control = null;
             switch (c.op) {
                 case "open": case "poll": break;
+                case "toggle": case "speed": case "volume": case "seek": case "jump": case "unmute":
+                    if (!wall || Double.IsNaN(c.value) || Double.IsInfinity(c.value)) return null;
+                    control=c.op;
+                    break;
                 case "reload": view.Reload(); break;
                 case "back": if (view.CanGoBack) view.GoBack(); break;
                 case "forward": if (view.CanGoForward) view.GoForward(); break;
                 default: return null;
             }
-            bool wall = c.mode == "wall" && ready;
             if (view.IsMuted != c.muted) view.IsMuted = c.muted;
+            if (wall != casting) {
+                await ReadPlayback(wall ? "enter" : "leave");
+                if (disposed) return null;
+                settleAt = wall ? clock.ElapsedMilliseconds + 300 : 0;
+            }
             Position(c,wall);
             if (wall != casting) {
                 casting = wall;
@@ -208,7 +241,18 @@ namespace CodexAurora {
                 else await view.CallDevToolsProtocolMethodAsync("Page.stopScreencast","{}");
                 if (disposed) return null;
             }
-            var state = new { ready, escape, host, blocked, back = view.CanGoBack, forward = view.CanGoForward, frame = wall ? frame : null };
+            if (wall) {
+                if (control != null) {
+                    if (control == "toggle") settleAt=0;
+                    await ReadPlayback(control,c.value);
+                } else if (settleAt != 0 && clock.ElapsedMilliseconds >= settleAt) {
+                    settleAt=0;
+                    await ReadPlayback("settle");
+                } else if (clock.ElapsedMilliseconds >= sampleAt) await ReadPlayback("poll");
+                if (disposed) return null;
+            }
+            var state = new { ready, escape, host, blocked, back = view.CanGoBack, forward = view.CanGoForward,
+                media = wall ? playback : null, frame = wall ? frame : null };
             escape = false;
             frame = null;
             return state;
@@ -224,6 +268,8 @@ namespace CodexAurora {
             surface = null;
             view = null;
             blocked = 0;
+            playback = null;
+            settleAt = sampleAt = 0;
             casting = ready = escape = false;
             error = frame = host = null;
         }

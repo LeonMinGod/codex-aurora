@@ -25,7 +25,8 @@ namespace CodexAurora {
         internal int navigations;
         internal bool advancing;
         internal bool clicked, popup, redirected, soundOn, early;
-        bool dock, full, hidden;
+        bool dock, full, hidden, simulatedBlur;
+        CoreWebView2 fixture;
         Form overlay;
         internal FixtureGuest(Form owner) : base(() => owner.Handle, Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"qa-web")) {
             Application.Idle += (s,e) => {
@@ -36,6 +37,11 @@ namespace CodexAurora {
                 else if(owner.Bounds.Contains(overlay.Bounds) && overlay.Width>200 && overlay.Height>100) {
                     dock=true;
                     if(navigations==0)early=true;
+                    if(full && !hidden && !simulatedBlur && fixture!=null) {
+                        simulatedBlur=true;
+                        // This test page pauses itself when focus moves to the host's Apply button.
+                        fixture.ExecuteScriptAsync("window.dispatchEvent(new Event('blur'))");
+                    }
                 }
             };
         }
@@ -46,11 +52,13 @@ namespace CodexAurora {
             const string html = @"<!doctype html><style>*{margin:0}video{width:100vw;height:100vh;object-fit:cover}</style>
                 <video autoplay loop muted playsinline></video><img src='/slow'>
                 <button onclick='window.beforeAd=ticks;this.remove();window.open(&quot;https://popup.invalid/&quot;);location.assign(&quot;https://redirect.invalid/&quot;)'>test</button>
-                <script>const v=document.querySelector('video');let ticks=0;
+                <script>const v=document.querySelector('video');let ticks=0,blurPaused=false;
+                window.addEventListener('blur',()=>{if(!v.paused){v.pause();blurPaused=true}});
                 v.requestVideoFrameCallback(function more(){ticks++;v.requestVideoFrameCallback(more)});
                 fetch('/clip').then(r=>r.blob()).then(b=>{v.src=URL.createObjectURL(b);v.play()})</script>";
             var clip = File.ReadAllBytes(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"fixture.webm"));
             page.AddWebResourceRequestedFilter("*",CoreWebView2WebResourceContext.All);
+            fixture=page;
             soundOn = !page.IsMuted;
             page.NewWindowRequested += (s,e) => { popup=e.Handled && e.IsUserInitiated; };
             page.NavigationStarting += (s,e) => {
@@ -85,6 +93,8 @@ namespace CodexAurora {
                 await Task.Delay(2200);
                 if (overlay != null && !overlay.IsDisposed) advancing = paused=="true" &&
                     await page.ExecuteScriptAsync("ticks>window.beforePlay+15&&!v.paused") == "true";
+                advancing = advancing && simulatedBlur &&
+                    await page.ExecuteScriptAsync("blurPaused && !v.paused && document.visibilityState==='visible'")=="true";
             };
             base.Navigate(page,url);
         }

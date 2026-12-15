@@ -57,7 +57,25 @@ export function networkMedia({el,button,icon},actions,signal) {
   const saved=el('div'),history=el('div');
   links.append(saved,history);
   root.append(form,note,cancel,resume,tools,dock,links);
-  let guest,opening,shared=false;
+  let guest,opening,remoteVideo,shared=false;
+  function control(op,value){
+    if(!guest || !shared)return;
+    if(op==='mute'){
+      if(!store.muted && remoteVideo?.muted)guest.command('unmute');
+      else {
+        store.muted=guest.command('mute');
+        if(!store.muted)guest.command('unmute');
+        showSound();
+        save();
+      }
+    }else {
+      if(op==='volume' && value>0 && store.muted){
+        store.muted=guest.command('mute');showSound();save();
+      }
+      guest.command(op,value);
+    }
+    actions.repaint();
+  }
   let player,target,live,pending,active=false,interactive=false;
   const back=button('close','退出全屏交互',()=>interact(false),'返回会话 · Esc');
   back.classList.add('codex-aurora-ui','codex-aurora-back');
@@ -183,7 +201,7 @@ export function networkMedia({el,button,icon},actions,signal) {
   function stop(replacing=false){
     cancelPending();
     if(guest){
-      guest.close();guest=null;shared=false;
+      guest.close();guest=null;shared=false;remoteVideo=null;
       site.textContent='';site.hidden=true;delete site.dataset.blocked;
       note.textContent=hint;
     }
@@ -222,6 +240,15 @@ export function networkMedia({el,button,icon},actions,signal) {
         place(true);
       }
       if(guest!==session)return;
+      if(shared){
+        const video=result.media || null;
+        const changed=Boolean(remoteVideo)!==Boolean(video) ||
+          ['muted','paused','volume','speed','denied'].some(k=>remoteVideo?.[k]!==video?.[k]);
+        const progress=remoteVideo?.currentTime!==video?.currentTime || remoteVideo?.duration!==video?.duration;
+        remoteVideo=video;
+        if(changed)actions.repaint();
+        else if(progress)actions.webProgress(video);
+      }
       if(result.host && result.host!==site.textContent){
         site.textContent=result.host;
         site.hidden=false;
@@ -299,7 +326,10 @@ export function networkMedia({el,button,icon},actions,signal) {
   }
   stop();showLinks();
   signal.addEventListener('abort',()=>{stop();back.remove();},{once:true});
-  return {root,stop,interact,get loading(){return !!(opening||pending);},get video(){return live?.tagName==='VIDEO'?live:null;},get active(){return active;},get interactive(){return interactive;},
+  return {root,stop,interact,control,
+    get remote(){return !!(guest && shared);},
+    get muted(){return store.muted || !!remoteVideo?.muted;},
+    get loading(){return !!(opening||pending);},get video(){return guest?remoteVideo:live?.tagName==='VIDEO'?live:null;},get active(){return active;},get interactive(){return interactive;},
     show(value){
       root.hidden=!value;
       if(!value){

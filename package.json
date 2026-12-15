@@ -1,6 +1,6 @@
 {
   "name": "codex-aurora",
-  "version": "0.5.11",
+  "version": "0.5.12",
   "description": "Codex Aurora · 独立的 Windows 动态壁纸伴侣",
   "type": "module",
   "private": true,

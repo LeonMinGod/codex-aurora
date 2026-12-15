@@ -11,6 +11,7 @@ import { webviewSDK } from './webview-sdk.mjs';
 const exe=resolve('dist/WebProbe.exe');
 const csc=join(process.env.SystemRoot,'Microsoft.NET','Framework64','v4.0.30319','csc.exe');
 const compiled=spawnSync(csc,['/nologo','/codepage:65001','/platform:x64','/main:CodexAurora.WebProbe',
+  '/resource:'+resolve('windows/GuestMedia.js')+',GuestMedia.js',
   '/out:'+exe,'/r:System.Windows.Forms.dll','/r:System.Web.Extensions.dll','/r:System.Drawing.dll',...webviewSDK(),
   ...['windows/MediaCatalog.cs','windows/MediaBridge.cs','windows/WebRuntime.cs','windows/WebGuest.cs',
   'tests/CatalogProbe.cs','tests/WebProbe.cs'].map(f=>resolve(f))],{windowsHide:true,encoding:'utf8'});
@@ -110,6 +111,44 @@ try {
  const count=await p.evaluate(()=>window.draws);
  assert.ok(count>15);
  assert.notDeepEqual(initial,await sample());
+ step='guest playback';
+ await p.keyboard.down('Control');
+ await p.keyboard.down('Alt');
+ const hud=p.locator('.codex-aurora-hud');
+ assert.ok(await hud.isVisible());
+ await p.keyboard.up('Alt');
+ await p.keyboard.up('Control');
+ await p.keyboard.press('Control+Alt+p');
+ assert.ok(await hud.isVisible());
+ const pause=hud.locator('button[title="暂停"]');
+ const play=hud.locator('button[title="播放"]');
+ step='HUD first playback';
+ await pause.waitFor();
+ step='HUD pause';
+ await p.keyboard.press('Space');
+ await play.waitFor();
+ await p.waitForTimeout(650);
+ assert.ok(await play.isVisible());
+ step='HUD volume';
+ await hud.getByLabel('音量',{exact:true}).evaluate(e=>{e.value=53;e.dispatchEvent(new Event('input'));});
+ await p.waitForFunction(()=>document.querySelector('.codex-aurora-hud [aria-label="音量"]').value==='53');
+ step='HUD speed';
+ await hud.getByLabel('播放速度').selectOption('1.5');
+ await p.waitForTimeout(500);
+ assert.equal(await hud.getByLabel('播放速度').inputValue(),'1.5');
+ step='paused transfer';
+ await p.locator('.codex-aurora-launch').click();
+ await p.locator('[data-tab=web]').click();
+ await p.waitForTimeout(350);
+ await p.getByTitle('设为背景').click();
+ await p.waitForTimeout(700);
+ assert.ok(await play.isVisible());
+ step='HUD resume';
+ await p.keyboard.press('Alt+0');
+ await pause.waitFor();
+ const old=await sample();
+ await p.waitForTimeout(700);
+ assert.notDeepEqual(old,await sample());
  step='restore';
  await p.locator('.codex-aurora-launch').click();
  await p.locator('[data-tab=web]').click();
@@ -122,7 +161,7 @@ try {
  await p.evaluate(()=>Aurora.uninstall());
  await running;
  assert.equal((await exit)[0],0);
- console.log('WebView2 OK, navigation=1, dock/full/dock/wall/dock, interactive frames=0, rendered='+count+', release=1');
+ console.log('WebView2 OK, navigation=1, dock/full/dock/wall/dock/wall/dock, focus pause recovered, manual pause retained, HUD controls OK, interactive frames=0, rendered='+count+', release=1');
 } catch(e) {
  console.error('WebView2 failed',step,failed||e.name);
  process.exitCode=1;

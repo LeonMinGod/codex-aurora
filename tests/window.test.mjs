@@ -1013,7 +1013,9 @@ async function desktopWeb(t) {
         if(job.kind!=='guest'){bridge.finish(job.seq,{});continue;}
         const cmd=job.guest;
         requests.push(cmd);
+        if(cmd.op==='toggle' && window.guestMedia)guestMedia.paused=!guestMedia.paused;
         bridge.finish(job.seq,{ready:!window.holdNavigation,blocked:window.blocked, error:window.failGuest,escape:window.escapeGuest,
+          media:cmd.mode==='wall'?window.guestMedia:null,
           frame:cmd.mode==='wall'?frame:null});
         window.escapeGuest=false;
       }
@@ -1484,4 +1486,60 @@ test('v0511 workspace entry and library share a transparent pink PNG illustratio
   assert.equal(artwork.shared,true);
   assert.equal(artwork.alpha,0);
   assert.ok(artwork.pink>300);
+});
+
+test('v0512 shared WebView responds to held and pinned HUD and targets the guest video',async t=>{
+  const p=await desktopWeb(t);
+  await p.evaluate(()=>window.guestMedia={paused:false,muted:false,volume:42,speed:1,currentTime:21,duration:120});
+  await p.getByTitle('打开链接').click();
+  await p.getByTitle('设为背景').click();
+  await p.waitForFunction(()=>requests.at(-1).mode==='wall');
+  const hud=p.locator('.codex-aurora-hud');
+  await p.keyboard.down('Control');
+  await p.keyboard.down('Alt');
+  assert.ok(await hud.isVisible());
+  await p.keyboard.up('Alt');
+  await p.keyboard.up('Control');
+  assert.ok(await hud.isHidden());
+  await p.keyboard.press('Control+Alt+p');
+  assert.ok(await hud.isVisible());
+  assert.equal(await hud.getByLabel('音量',{exact:true}).inputValue(),'42');
+  assert.ok(await p.getByLabel('播放器布局').isHidden());
+  await p.keyboard.press('Space');
+  await p.waitForFunction(()=>guestMedia.paused);
+  await p.keyboard.press('Alt+0');
+  await p.waitForFunction(()=>!guestMedia.paused);
+  await p.keyboard.press('Alt+1');
+  await p.waitForFunction(()=>requests.at(-1).muted);
+  await p.keyboard.press('ArrowRight');
+  await p.keyboard.press('ArrowUp');
+  await hud.getByLabel('播放速度').selectOption('1.5');
+  await hud.getByLabel('播放进度').evaluate(e=>{e.value=500;e.dispatchEvent(new Event('input'));});
+  await p.waitForFunction(()=>requests.some(r=>r.op==='seek'));
+  const commands=await p.evaluate(()=>requests.filter(r=>['jump','volume','speed','seek'].includes(r.op)).map(r=>[r.op,r.value]));
+  assert.deepEqual(commands,[['jump',5],['volume',52],['speed',1.5],['seek',60]]);
+  assert.equal(await p.evaluate(()=>localStorage.getItem('codex-aurora.preferences.v1')),null);
+  await p.keyboard.press('Alt+b');
+  assert.ok(await hud.isHidden());
+});
+
+test('v0512 modifier HUD works over a composer with no detected video and leaves typing alone',async t=>{
+  const p=await desktopWeb(t);
+  await p.getByTitle('打开链接').click();
+  await p.getByTitle('设为背景').click();
+  await p.waitForFunction(()=>requests.at(-1).mode==='wall');
+  const composer=p.locator('textarea');
+  await composer.focus();
+  await p.keyboard.down('Control');
+  await p.keyboard.down('Alt');
+  const hud=p.locator('.codex-aurora-hud');
+  assert.ok(await hud.isVisible());
+  assert.ok(await hud.getByTitle('网页全屏交互').isVisible());
+  assert.ok(await hud.getByLabel('播放进度').isHidden());
+  await p.keyboard.up('Alt');
+  await p.keyboard.up('Control');
+  await p.keyboard.type('a b');
+  assert.equal(await composer.inputValue(),'a b');
+  assert.ok(await hud.isHidden());
+  assert.ok(!await p.evaluate(()=>requests.some(r=>r.op==='toggle')));
 });

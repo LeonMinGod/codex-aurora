@@ -30,7 +30,7 @@ const names={
   '设为背景':'Set as wallpaper','全屏交互':'Interact','返回本地壁纸':'Back to files','返回会话 · Esc':'Back to chat · Esc','清空':'Clear',
   '仅支持 HTTPS 视频和图片直链。普通网页请在外部浏览器打开。':'Only direct HTTPS video and image links are supported. Open websites in your browser.',
   '离线预览不提供网页视图。请点「外部打开」，或输入视频、图片直链。':'The offline preview has no web view. Open externally or enter a direct media link.',
-  '网页与媒体':'Web & media','网页前进':'Forward','网页后退':'Back','网页静音':'Mute page','返回网页面板 · Esc':'Back to web panel · Esc',
+  '网页全屏交互':'Interact with page','网页背景':'Web background','网页视频':'Web video','播放受限，请返回网页播放':'Playback blocked. Play on page.','网页与媒体':'Web & media','网页前进':'Forward','网页后退':'Back','网页静音':'Mute page','返回网页面板 · Esc':'Back to web panel · Esc',
   'HTTPS 网页、视频或图片直链':'HTTPS page, video or image URL',
   '普通网页由独立的 WebView2 打开。仅在设为背景后，网页画面才会传入 Codex。':'WebView2 opens pages separately. Only setting a wallpaper sends frames to Codex.',
   '设为背景会将网页画面传入 Codex，请避免显示隐私信息。':'Setting a wallpaper sends the page view to Codex. Keep private information off screen.',

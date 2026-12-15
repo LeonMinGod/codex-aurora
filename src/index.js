@@ -106,6 +106,11 @@ export function install(rawCatalog) {
     const tuning=profile();
     const view={...state,...tuning,paused,muted:(tuning.muted??state.muted)||restoringSound,webMode,
       customized:Object.keys(tuning).length>0};
+    if(ui.web.remote){
+      const video=ui.web.video;
+      Object.assign(view,{paused:video?.paused??true,muted:ui.web.muted,
+        volume:video?.volume??0,speed:video?.speed??1});
+    }
     scene.update(state.enabled && !webMode && !broken ? active : null, { ...view,dock:ui.nav.open && ui.preview.parentElement && !ui.preview.closest('[hidden].ca-body') ? ui.preview : null });
     ui.update(view,active,currentVideo());
     ui.progress(currentVideo());
@@ -240,6 +245,12 @@ export function install(rawCatalog) {
   }
 
   function set(key, value) {
+    if(webMode && ui.web.remote && ['paused','muted','volume','speed'].includes(key)){
+      if(key==='paused')ui.web.control('toggle');
+      else if(key==='muted')ui.web.control('mute');
+      else ui.web.control(key,value);
+      return;
+    }
     if(key==='paused' && playBlocked)clearPlaybackBlock();
     if (key==='muted'||key==='volume') {
       if (restoringSound) { ui.warning(''); report('audio-adjusted'); }
@@ -262,7 +273,7 @@ export function install(rawCatalog) {
     }
     render();
     if (['enabled','interval','pauseOnBlur','paused','pauseHidden','reduceMotion'].includes(key)) rotate(key==='interval');
-    persist();
+    if(key!=='pinned' && key!=='peek')persist();
   }
 
   function toggle(key) {
@@ -348,7 +359,7 @@ export function install(rawCatalog) {
   }
   function panel() { if (ui.nav.open) ui.nav.close(); else show(); }
   function peek() {
-    if (!scene.visible && !ui.web.video) return;
+    if (!scene.visible && !ui.web.video && !ui.web.remote) return;
     if (state.peek) {
       const resume = returnToLibrary;
       returnToLibrary = false;
@@ -361,7 +372,16 @@ export function install(rawCatalog) {
   }
   function seek(value) {
     const video = currentVideo();
-    if (video && Number.isFinite(video.duration)) video.currentTime = value / 1000 * video.duration;
+    if(!video || !Number.isFinite(video.duration))return;
+    const target=value / 1000 * video.duration;
+    if(ui.web.remote)ui.web.control('seek',target);
+    else video.currentTime=target;
+  }
+  function jump(amount){
+    const video=currentVideo();
+    if(!video||!Number.isFinite(video.duration))return;
+    if(ui.web.remote)ui.web.control('jump',amount);
+    else video.currentTime=clamp(video.currentTime+amount,0,video.duration);
   }
 
   function destroy() {
@@ -388,7 +408,7 @@ export function install(rawCatalog) {
     openHud:()=>{ state.pinned=true; ui.nav.close(); },
     refresh:()=>loadLibrary('scan'),link:bridge?()=>loadLibrary('link'):null,
     unlink:item=>loadLibrary('unlink',item.id),
-    skip:amount=>{const v=currentVideo();if(v&&Number.isFinite(v.duration))v.currentTime=clamp(v.currentTime+amount,0,v.duration);},
+    skip:jump,
     guest:bridge?.guest,
     web:value=>{
       clearPlaybackBlock();
@@ -398,7 +418,7 @@ export function install(rawCatalog) {
       render();rotate();
     },webBlocked:blocked,repaint:render,
     webProgress:video=>ui.progress(video),
-    openBrowser:()=>{if(!ui.nav.open)show();ui.tab('web');}, close:()=>ui.nav.close(),
+    openBrowser:()=>{if(!ui.nav.open)show();ui.tab('web');}, close:()=>ui.nav.close(false),
     apply: item => {
       state.interval=0;
       if (!items.includes(item)) items.push(item);
@@ -466,16 +486,19 @@ export function install(rawCatalog) {
     if (e.defaultPrevented || e.isComposing || e.metaKey || e.getModifierState('AltGraph')) return;
     const editing = e.target instanceof Element &&
       (e.target.isContentEditable || e.target.closest('input, textarea, select, [role=textbox]'));
+    // Holding modifiers can show controls over a focused composer without consuming any typing.
+    if(editing && ui.web.remote && !ui.nav.open && !ui.web.interactive && e.ctrlKey && e.altKey &&
+       (e.key==='Alt'||e.key==='Control') && !state.held){state.held=true;render();}
     if (editing && !(state.peek && e.code === 'Escape')) return;
     let fn;
     if(e.code==='Escape'&&ui.web.interactive)fn=()=>ui.web.interact(false);
     else if(e.code==='Escape'&&state.peek)fn=peek;
     else {
-      if(e.ctrlKey && e.altKey && !e.shiftKey && (webMode ? ui.web.video : active) && state.enabled && !ui.nav.open && !state.held){
+      if(e.ctrlKey && e.altKey && !e.shiftKey && (webMode ? ui.web.video || ui.web.remote : active) && state.enabled && !ui.nav.open && !state.held){
         state.held=true;render();
       }
       const action=keys.match(e);
-      const skip=offset=>()=>{const v=currentVideo();if(v&&Number.isFinite(v.duration))v.currentTime=clamp(v.currentTime+offset,0,v.duration);};
+      const skip=offset=>()=>jump(offset);
       const commands={panel,interact:()=>ui.web.interact(),browser:()=>ui.web.toggle(),enabled:()=>toggle('enabled'),
         peek,pin:()=>toggle('pinned'),pause:()=>toggle('paused'),mute:()=>toggle('muted'),next:()=>step(1),prev:()=>step(-1),
         back:skip(-10),forward:skip(10)};
@@ -489,12 +512,11 @@ export function install(rawCatalog) {
         !e.ctrlKey && !e.altKey) {
       const video = currentVideo();
       const delta = e.shiftKey ? 30 : 5;
-      if (e.code === 'Space') fn = () => toggle('paused');
-      if (video && (e.code === 'ArrowLeft' || e.code === 'ArrowRight')) fn = () => {
-        if (Number.isFinite(video.duration)) video.currentTime = clamp(video.currentTime + (e.code === 'ArrowRight' ? delta : -delta), 0, video.duration);
-      };
+      if (e.code === 'Space' && (!ui.web.remote || video)) fn = () => toggle('paused');
+      if (video && (e.code === 'ArrowLeft' || e.code === 'ArrowRight'))
+        fn = () => jump(e.code === 'ArrowRight' ? delta : -delta);
       if (video && (e.code === 'ArrowUp' || e.code === 'ArrowDown')) fn = () =>
-        set('volume', clamp((profile().volume??state.volume) + (e.code === 'ArrowUp' ? 10 : -10), 0, 100));
+        set('volume', clamp((ui.web.remote ? video.volume : profile().volume??state.volume) + (e.code === 'ArrowUp' ? 10 : -10), 0, 100));
     }
     if (!fn) return;
     e.preventDefault();

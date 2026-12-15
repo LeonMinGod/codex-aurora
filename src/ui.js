@@ -412,7 +412,8 @@ export function createUI(actions, signal, catalog, shelf) {
   const backward=button('prev','快退 10 秒',()=>actions.skip(-10),'10s');
   const ahead=button('next','快进 10 秒',()=>actions.skip(10),'10s');
   const remaining=el('span','codex-aurora-grow');
-  optionsRow.append(hudLayout,shuffle,remaining,backward,ahead);
+  const interact=button('grid','网页全屏交互',()=>web.interact(),'全屏交互');
+  optionsRow.append(hudLayout,shuffle,remaining,backward,ahead,interact);
   hud.append(top, timeRow, buttons,optionsRow);
   hud.addEventListener('pointerup',e=>{
     if (e.target.matches('input[type=range]')) e.target.blur();
@@ -555,11 +556,11 @@ export function createUI(actions, signal, catalog, shelf) {
       pressed(peek, s.peek);
       back.hidden = !s.peek;
       launch.hidden = s.peek || nav.open || web.interactive;
-      hud.hidden = nav.open || web.interactive || (web.active ? !video : !current) || !s.enabled || !(s.pinned || s.held);
+      hud.hidden = nav.open || web.interactive || (web.active ? !video && !web.remote : !current) || !s.enabled || !(s.pinned || s.held);
       // Chromium can keep focus on a hidden button until the next paint.
       if (hud.hidden && hud.contains(document.activeElement)) document.activeElement.blur();
       prev.hidden=next.hidden=hudLayout.hidden=shuffle.hidden=web.active;
-      launchHud.disabled=!s.enabled || (web.active ? !video : !current);
+      launchHud.disabled=!s.enabled || (web.active ? !video && !web.remote : !current);
       scrub.hidden = !video;
       pauseButton.disabled=web.active?!video:!current;
       muteButton.disabled=!video;
@@ -578,9 +579,16 @@ export function createUI(actions, signal, catalog, shelf) {
       pressed(shuffle,s.shuffle);
       updateIcon(pauseButton,s.paused?'play':'pause',s.paused?'继续视频':'暂停视频');
       updateIcon(muteButton,s.muted?'mute':'sound',s.muted?'开启视频声音':'关闭视频声音');
-      track.textContent = web.active ? '网络媒体' : current?.file.name || '';
-      rotation.hidden=!!video;
-      for (const control of [seek, volume, mute, speed]) control.hidden = !video;
+      track.textContent = web.remote ?
+        (video?.denied?'播放受限，请返回网页播放':video?'网页视频':'网页背景') :
+        web.active ? '网络媒体' : current?.file.name || '';
+      interact.hidden=!web.remote;
+      play.hidden=web.remote&&!video;
+      for (const control of [seek, volume, speed]) control.hidden = !video;
+      mute.hidden=!video&&!web.remote;
+      timeRow.hidden=web.remote&&!video;
+      rotation.hidden=!!video||web.remote;
+      seek.disabled=backward.disabled=ahead.disabled=web.remote&&!video?.duration;
       updateIcon(play, s.paused ? 'play' : 'pause', s.paused ? '播放' : '暂停');
       updateIcon(mute, s.muted ? 'mute' : 'sound', s.muted ? '取消静音' : '静音');
       volume.value = s.volume;
