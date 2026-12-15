@@ -1,52 +1,43 @@
-// Keep embedded content inside the host's permitted HTTPS player origins.
-// External pages never receive a desktop bridge, opener or host permissions.
-export function webTarget(text, smart=true) {
+// Only native media may enter the wallpaper layer. Never navigate a guest page.
+export function webTarget(text) {
   let url;
-  try {url=new URL(text.trim());} catch{return null;}
+  try { url=new URL(text.trim()); } catch { return null; }
   if (url.protocol!=='https:' || url.username || url.password || url.port) return null;
-  const {hostname:host,pathname:path,searchParams:args}=url;
-  if (/\.(mp4|webm|mov|mkv)$/i.test(path))return {kind:'video',src:url.href};
-  if (/\.(png|webp|avif|jpe?g|gif)$/i.test(path))return {kind:'image',src:url.href};
-  if (smart && ['youtube.com','www.youtube.com','m.youtube.com','youtu.be'].includes(host)){
-    const id=host==='youtu.be'?path.split('/')[1]:args.get('v') || path.match(/^\/(?:embed|shorts|live)\/([\w-]+)/)?.[1];
-    if (/^[\w-]{11}$/.test(id||'')) return {kind:'frame',src:'https://www.youtube.com/embed/'+id};
-  }
-  if (smart && ['www.vimeo.com','vimeo.com'].includes(host) && /^\/\d+$/.test(path))
-    return {kind:'frame',src:'https://player.vimeo.com/video'+path};
-  if ((host==='www.youtube.com' && /^\/embed\/[\w-]{11}/.test(path)) ||
-      (host==='player.vimeo.com' && /^\/video\/\d+/.test(path)))return {kind:'frame',src:url.href};
+  if (/\.(mp4|webm|mov|mkv)$/i.test(url.pathname)) return {kind:'video',src:url.href};
+  if (/\.(png|webp|avif|jpe?g|gif)$/i.test(url.pathname)) return {kind:'image',src:url.href};
   return {kind:'external',src:url.href};
 }
 
-export function browserPane({el,button},actions,signal) {
+export function networkMedia({el,button},actions,signal) {
   const root=el('div','ca-browser');
   const form=el('form','ca-address');
   const address=el('input');
   address.type='url';
-  address.placeholder='HTTPS 视频、图片直链或 YouTube / Vimeo 链接';
-  address.setAttribute('aria-label','网页地址');
-  const go=button('play','打开网址',()=>open(address.value),'打开');
+  address.placeholder='HTTPS 视频或图片直链';
+  address.setAttribute('aria-label','链接地址');
+  const go=button('play','打开链接',()=>open(address.value),'打开');
   const fav=button('heart','添加书签',()=>remember(address.value,true));
   const ext=el('a','ca-link','外部打开 ↗');
   ext.target='_blank';ext.rel='noopener noreferrer';ext.hidden=true;
   form.append(address,go,fav,ext);
   form.onsubmit=e=>{e.preventDefault();open(address.value);};
   const dock=el('div','ca-web-dock');
-  const note=el('p','ca-hint','网页仅在你打开链接后加载。支持媒体直链和允许嵌入的播放器。');
+  const note=el('p','ca-hint','仅支持 HTTPS 视频和图片直链。普通网页请在外部浏览器打开。');
   const tools=el('div','ca-tools');
-  const apply=button('eye','设为网页背景',()=>{actions.close();place(false);},'设为网页背景');
-  const full=button('grid','网页全屏交互',()=>interact(),'全屏交互');
-  const exit=button('close','停止网页',()=>stop(),'返回本地壁纸');
-  const reload=button('refresh','重新加载网页',()=>{if(active)open(target);},'刷新');
-  const resume=button('play','继续上次网页',()=>open(store.history[0]),'继续上次网页');
-  const hud=button('pin','网页悬浮播放',actions.openHud,'悬浮播放');
+  const apply=button('eye','设为背景',()=>{actions.close();place(false);},'设为背景');
+  const full=button('grid','媒体全屏交互',()=>interact(),'全屏交互');
+  const exit=button('close','停止网络媒体',()=>stop(),'返回本地壁纸');
+  const reload=button('refresh','重新加载媒体',()=>{if(active)open(target);},'刷新');
+  const lastMedia=()=>store.history.find(url=>webTarget(url).kind!=='external');
+  const resume=button('play','继续上次媒体',()=>open(lastMedia()),'继续上次媒体');
+  const hud=button('pin','直链悬浮播放',actions.openHud,'悬浮播放');
   tools.append(apply,full,hud,reload,exit);
   const links=el('div','ca-web-links');
   const saved=el('div'),history=el('div');
   links.append(saved,history);
   root.append(form,note,resume,dock,tools,links);
-  let smart=true,player,target,live,active=false,interactive=false;
-  const back=button('close','退出网页交互',()=>interact(false),'返回会话 · Esc');
+  let player,target,live,pending,active=false,interactive=false;
+  const back=button('close','退出全屏交互',()=>interact(false),'返回会话 · Esc');
   back.classList.add('codex-aurora-ui','codex-aurora-back');
   back.hidden=true;document.body.append(back);
   const key='codex-aurora.web.v1';
@@ -62,7 +53,7 @@ export function browserPane({el,button},actions,signal) {
     }
   }catch{note.textContent='无法读取本机记录。';}
   function showLinks(){
-    resume.hidden=active || !store.history.length;
+    resume.hidden=active || !lastMedia();
     for(const [slot,field,name] of [[saved,'favorites','书签'],[history,'history','最近访问']]){
       const star=field==='favorites';
       const items=star ? [...store.favorites].sort((a,b)=>Number(store.starred.includes(b))-Number(store.starred.includes(a))) : store.history;
@@ -74,7 +65,8 @@ export function browserPane({el,button},actions,signal) {
         const row=el('div','codex-aurora-row');
         const url=new URL(u);
         const label=store.titles[u] || url.hostname+url.pathname;
-        const link=button('play','打开 '+url.hostname,()=>open(u),label);
+        const external=webTarget(u).kind==='external';
+        const link=button(external?'link':'play',(external?'外部链接 ':'打开 ')+url.hostname,()=>open(u),label);
         link.classList.add('codex-aurora-grow');
         row.append(link);
         if(star){
@@ -114,6 +106,7 @@ export function browserPane({el,button},actions,signal) {
     fav.setAttribute('aria-pressed',String(store.favorites.includes(address.value)));
   }
   address.addEventListener('input',()=>{
+    cancelPending();
     fav.setAttribute('aria-pressed',String(store.favorites.includes(address.value.trim())));
     ext.hidden=true;
   });
@@ -146,11 +139,22 @@ export function browserPane({el,button},actions,signal) {
     if(value)back.focus({preventScroll:true});
     actions.repaint();
   }
+  function release(node){
+    node.onload=node.onloadeddata=node.onerror=node.ontimeupdate=node.onloadedmetadata=null;
+    node.removeAttribute('src');
+    if(node.tagName==='VIDEO'){node.pause();node.load();}
+  }
+  function cancelPending(){
+    if(!pending)return;
+    release(pending);
+    pending=null;
+    note.textContent='仅支持 HTTPS 视频和图片直链。普通网页请在外部浏览器打开。';
+  }
   function stop(replacing=false){
+    cancelPending();
     if(interactive)interact(false);
     playRequest=null;
-    if(live)live.onerror=live.ontimeupdate=live.onloadedmetadata=null;
-    if(live?.tagName==='VIDEO'){live.pause();live.removeAttribute('src');live.load();}
+    if(live)release(live);
     if(active) {
       document.documentElement.removeAttribute('data-codex-aurora');
       document.documentElement.removeAttribute('data-codex-aurora-peek');
@@ -159,53 +163,66 @@ export function browserPane({el,button},actions,signal) {
     player?.remove();player=live=null;
     const was=active;active=false;
     tools.hidden=dock.hidden=true;
-    resume.hidden=!store.history.length;
+    resume.hidden=!lastMedia();
     if(was && !replacing && !signal.aborted) actions.web(false);
   }
   function open(text){
+    cancelPending();
     text=text.trim();
-    const t=webTarget(text,smart);
-    if(!t){note.textContent='请输入有效的 HTTPS 地址。'; return;}
+    const t=webTarget(text);
+    if(!t){ext.hidden=true;note.textContent='请输入有效的 HTTPS 地址。'; return;}
     address.value=text;
-    ext.href=text; ext.hidden=false;
+    ext.href=t.src; ext.hidden=false;
     remember(text);
     if(t.kind==='external'){
-      if(active)stop();
-      note.textContent='当前 Codex 不允许此地址内嵌。请点「外部打开」，或使用视频直链。';
+      note.textContent='Codex 不支持内嵌网页。请点「外部打开」，或输入视频、图片直链。';
       return;
     }
-    if(active)stop(true);
-    target=text;active=true;
-    resume.hidden=true;
-    hud.hidden=t.kind!=='video';
-    player=el('div','ca-web-player');
-    live=el(t.kind==='frame'?'iframe':t.kind==='image'?'img':'video');
-    if (t.kind==='frame') {
-      live.title='网页播放器';
-      live.setAttribute('sandbox','allow-scripts allow-same-origin allow-presentation');
-      live.allow='fullscreen; autoplay; encrypted-media';
-      live.referrerPolicy='strict-origin';
-    } else {
-      live.referrerPolicy='no-referrer';
-      if(t.kind==='video'){
-        live.controls=live.playsInline=live.loop=true;
-        live.ontimeupdate=live.onloadedmetadata=()=>actions.webProgress(live);
-      }
+    // An extension is only a hint. Keep the existing decoder and queue alive
+    // until the browser has actually decoded the new image or first video frame.
+    const video=t.kind==='video';
+    const candidate=pending=el(video?'video':'img');
+    candidate.referrerPolicy='no-referrer';
+    if(video){
+      candidate.controls=candidate.playsInline=candidate.loop=true;
+      candidate.preload='auto';
     }
-    note.textContent='网页背景会暂停本地壁纸。若站点拒绝播放，可点「外部打开」。';
-    live.onerror=()=>{note.textContent='无法加载该资源，请检查地址或使用外部打开。';};
-    player.append(live);
-    live.src=t.src;
-    actions.web(true);
-    tools.hidden=dock.hidden=false;
-    place(root.isConnected&&!root.hidden&&root.closest('[open]'));
+    note.textContent='正在加载网络媒体，当前壁纸继续播放。';
+    candidate.onerror=()=>{
+      if(pending!==candidate)return;
+      cancelPending();
+      note.textContent='无法加载该媒体。请检查直链、格式或站点限制，当前壁纸已保留。';
+    };
+    candidate[video?'onloadeddata':'onload']=()=>{
+      if(pending!==candidate || signal.aborted)return;
+      pending=null;
+      candidate.onloadeddata=candidate.onload=null;
+      if(active)stop(true);
+      target=text;active=true;
+      resume.hidden=true;
+      hud.hidden=!video;
+      player=el('div','ca-web-player');
+      live=candidate;
+      if(video)live.ontimeupdate=live.onloadedmetadata=()=>actions.webProgress(live);
+      live.onerror=()=>{
+        if(live!==candidate)return;
+        stop();
+        note.textContent='网络媒体播放中断，已退出网络播放。';
+      };
+      note.textContent='网络媒体已加载。点「返回本地壁纸」结束网络播放。';
+      player.append(live);
+      actions.web(true);
+      tools.hidden=dock.hidden=false;
+      place(root.isConnected&&!root.hidden&&root.closest('[open]'));
+    };
+    candidate.src=t.src;
   }
   stop();showLinks();
   signal.addEventListener('abort',()=>{stop();back.remove();},{once:true});
-  return {root,stop,interact,get video(){return live?.tagName==='VIDEO'?live:null;},get active(){return active;},get interactive(){return interactive;},
-    show(value){root.hidden=!value;if(active)place(value);},
-    toggle(){if(active)stop();else if(target)open(target);else actions.openBrowser();},
-    update(s){smart=s.smartEmbed;if(!player)return;
+  return {root,stop,interact,get loading(){return !!pending;},get video(){return live?.tagName==='VIDEO'?live:null;},get active(){return active;},get interactive(){return interactive;},
+    show(value){root.hidden=!value;if(!value)cancelPending();if(active)place(value);},
+    toggle(){if(active || pending)stop();else if(target)open(target);else actions.openBrowser();},
+    update(s){if(!player)return;
       document.documentElement.toggleAttribute('data-codex-aurora-peek',s.peek);
       player.style.setProperty('--web-shade',s.peek?0:s.shade/100);
       player.style.setProperty('--web-blur',(s.peek || (s.smooth && live.tagName==='VIDEO') ? 0 : s.blur)+'px');

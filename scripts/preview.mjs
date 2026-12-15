@@ -6,7 +6,7 @@ export async function writePreview() {
   const html = `<!doctype html>
 <html lang="zh-CN" data-theme="dark">
 <meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<meta http-equiv="Content-Security-Policy" content="img-src 'self' app: blob: data: https:; media-src 'self' app: blob: data: https:">
+<meta http-equiv="Content-Security-Policy" content="frame-src 'none'; img-src 'self' app: blob: data: https:; media-src 'self' app: blob: data: https:">
 <title>Codex Aurora · 离线预览</title>
 <style>
 *{box-sizing:border-box}body{margin:0;font:15px/1.6 "Segoe UI","Microsoft YaHei UI",sans-serif;color:#fff2f8;background:#1b1720}

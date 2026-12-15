@@ -5,7 +5,7 @@ export const intervals = { 0: '手动切换', 30: '30 秒', 60: '1 分钟', 120:
 export const defaults = {
   enabled: true, layout: 'auto', shade: 58, blur: 0, glass: true,
   interval: 0, shuffle: false, volume: 35, muted:false, speed: 1, pauseOnBlur: false, pauseHidden:true, reduceMotion:true, smooth: true,
-  economy:false, align:50, resume:true, smartEmbed:true
+  economy:false, align:50, resume:true
 };
 export const speeds = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 export const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
@@ -13,7 +13,7 @@ export const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 export function preferences(value) {
   const output = { ...defaults };
   if (!value || typeof value !== 'object') return output;
-  for (const key of ['enabled', 'glass', 'shuffle', 'pauseOnBlur', 'smooth','muted','pauseHidden','reduceMotion','economy','resume','smartEmbed']) {
+  for (const key of ['enabled', 'glass', 'shuffle', 'pauseOnBlur', 'smooth','muted','pauseHidden','reduceMotion','economy','resume']) {
     if (typeof value[key] === 'boolean') output[key] = value[key];
   }
   for (const [key, max] of [['shade', 95], ['blur', 32], ['volume', 100], ['align',100]]) {

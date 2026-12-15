@@ -2,7 +2,7 @@ const presets={
   pause:['暂停或继续','Alt+Digit0'], mute:['切换静音','Alt+Digit1'],
   next:['下一张','Alt+Digit2'], prev:['上一张','Alt+Digit3'], enabled:['背景开关','Alt+Digit9'],
   pin:['固定播放器','Ctrl+Alt+KeyP'], peek:['透视预览','Alt+KeyV'], panel:['媒体库','Alt+KeyA'],
-  browser:['网页与壁纸切换','Alt+KeyB'], interact:['网页交互','Alt+KeyW'],
+  browser:['直链与壁纸切换','Alt+KeyB'], interact:['直链全屏交互','Alt+KeyW'],
   back:['快退 10 秒','Ctrl+Alt+ArrowLeft'], forward:['快进 10 秒','Ctrl+Alt+ArrowRight']
 };
 const defaults=Object.fromEntries(Object.entries(presets).map(([k,v])=>[k,v[1]]));

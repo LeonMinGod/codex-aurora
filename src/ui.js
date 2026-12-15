@@ -1,7 +1,7 @@
 import { intervals, layouts, speeds, timecode, clamp } from './model.js';
 import { navigation } from './navigation.js';
 import { gallery } from './gallery.js';
-import { browserPane } from './web.js';
+import { networkMedia } from './web.js';
 import { languages } from './locale.js';
 import logo from './aurora.svg';
 
@@ -165,7 +165,7 @@ export function createUI(actions, signal, catalog, shelf) {
   const add = button('add', '添加本地媒体', () => input.click(), '导入本地文件');
   add.classList.add('codex-aurora-add');
   const sections=el('div','ca-sections');
-  const tabs=[['library','grid','壁纸库'],['web','eye','网页背景'],['options','sliders','设置与热键']];
+  const tabs=[['library','grid','壁纸库'],['web','eye','网络媒体'],['options','sliders','设置与热键']];
   for(const [key,glyph,label] of tabs){
     const tabButton=button(glyph,label,()=>tab(key),label);
     tabButton.dataset.tab=key;
@@ -242,7 +242,7 @@ export function createUI(actions, signal, catalog, shelf) {
   const options = el('div', 'codex-aurora-options');
   const checks = new Map();
   const advanced = el('div','codex-aurora-options ca-advanced');
-  for (const [key, text] of [['smooth','视频流畅模式'], ['glass', '毛玻璃'], ['shuffle', '随机轮播'], ['pauseOnBlur', '失焦暂停'],['pauseHidden','最小化时暂停'],['reduceMotion','遵循减少动态'],['economy','多屏只播放一屏'],['resume','启动恢复上次壁纸'],['smartEmbed','智能转换播放器链接']]) {
+  for (const [key, text] of [['smooth','视频流畅模式'], ['glass', '毛玻璃'], ['shuffle', '随机轮播'], ['pauseOnBlur', '失焦暂停'],['pauseHidden','最小化时暂停'],['reduceMotion','遵循减少动态'],['economy','多屏只播放一屏'],['resume','启动恢复上次壁纸']]) {
     const label = el('label');
     const check = el('input');
     check.type = 'checkbox';
@@ -288,7 +288,7 @@ export function createUI(actions, signal, catalog, shelf) {
   rules.append(locale,el('strong','','播放与外观'),advanced,report,missingList);
   shortcuts.append(el('strong','','快捷键'),hotkeys);
   extras.append(rules,shortcuts,previewHint);
-  const web=browserPane({el,button},actions,signal);
+  const web=networkMedia({el,button},actions,signal);
   const sectionName=el('strong','','正在使用');
   const launchHud=button('pin','打开悬浮播放器',actions.openHud,'悬浮播放');
   const playerTitle=el('div','codex-aurora-row ca-player-title');
@@ -498,7 +498,7 @@ export function createUI(actions, signal, catalog, shelf) {
       pressed(shuffle,s.shuffle);
       updateIcon(pauseButton,s.paused?'play':'pause',s.paused?'继续视频':'暂停视频');
       updateIcon(muteButton,s.muted?'mute':'sound',s.muted?'开启视频声音':'关闭视频声音');
-      track.textContent = web.active ? '网页背景' : current?.file.name || '';
+      track.textContent = web.active ? '网络媒体' : current?.file.name || '';
       rotation.hidden=!!video;
       for (const control of [seek, volume, mute, speed]) control.hidden = !video;
       updateIcon(play, s.paused ? 'play' : 'pause', s.paused ? '播放' : '暂停');

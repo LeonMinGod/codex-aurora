@@ -337,7 +337,7 @@
 .codex-aurora-panel .ca-web-links .codex-aurora-grow {overflow:hidden;white-space:nowrap;justify-content:flex-start;}
 .codex-aurora-panel .ca-web-dock {height:min(52vh,640px);margin:16px 0;overflow:hidden;border-radius:14px;}
 .ca-web-player {width:100%;height:100%;background:#121015;}
-.ca-web-player > :is(video,img,iframe) {display:block;object-fit:contain;width:100%;height:100%;border:none;}
+.ca-web-player > :is(video,img) {display:block;object-fit:contain;width:100%;height:100%;border:none;}
 .ca-web-wall {position:fixed;inset:0;z-index:-1;pointer-events:none;filter:brightness(calc(1 - var(--web-shade,.4))) blur(var(--web-blur,0px));}
 :root[data-ca-web-full] .ca-web-wall {z-index:2147483450;pointer-events:auto;filter:none;}
 @container aurora (max-width: 1020px) {

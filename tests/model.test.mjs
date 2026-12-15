@@ -65,11 +65,14 @@ test('portable Windows archive is self-contained', { skip: process.platform !== 
   assert.ok(exe.includes(await readFile('dist/Aurora.js')));
 });
 
-test('allow only expected video players and direct media URLs',()=>{
-  assert.equal(webTarget('https://youtu.be/abc12345678').src,'https://www.youtube.com/embed/abc12345678');
-  assert.equal(webTarget('https://vimeo.com/123').src,'https://player.vimeo.com/video/123');
-  assert.equal(webTarget('https://vimeo.com/123',false).kind,'external');
-  assert.equal(webTarget('https://youtube.com.example.org/embed/abc12345678').kind,'external');
+test('v054 only direct media can play in the window, including when old embed preferences exist',()=>{
+  for (const src of ['https://youtu.be/abc12345678','https://www.youtube.com/watch?v=abc12345678',
+    'https://www.youtube.com/embed/abc12345678','https://player.vimeo.com/video/123','https://vimeo.com/123',
+    'https://youtube.com.example.org/embed/abc12345678','https://example.org/watch?clip=test.mp4']) {
+    assert.deepEqual(webTarget(src),{kind:'external',src});
+  }
+  assert.equal('smartEmbed' in preferences({smartEmbed:true}),false);
+  assert.equal(webTarget('https://example.org/wall.PNG#preview').kind,'image');
   assert.equal(webTarget('https://example.org/movie.mp4?foo').kind,'video');
   assert.equal(webTarget('file:///movie.mp4'),null);
   assert.equal(webTarget('javascript:void(0)'),null);

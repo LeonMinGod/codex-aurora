@@ -556,15 +556,15 @@ test('audio, saved volume, the mirrored sidebar, layouts and remapping survive w
   assert.equal(await p.locator('.codex-aurora-track').count(),1);
 });
 
-test('web pane refuses unsupported addresses, maintains local bookmarks, and only opens approved embeds', async t=>{
+test('network media rejects invalid URLs and keeps external bookmarks', async t=>{
   const p=await launch(t);
-  await p.getByTitle('网页背景',{exact:true}).click();
-  const address=p.getByLabel('网页地址');
+  await p.getByTitle('网络媒体',{exact:true}).click();
+  const address=p.getByLabel('链接地址');
   await address.fill('javascript:void(0)');
-  await p.getByTitle('打开网址').click();
+  await p.getByTitle('打开链接').click();
   assert.ok((await p.locator('.ca-browser .ca-hint').textContent()).includes('HTTPS'));
   await address.fill('https://example.org/demo');
-  await p.getByTitle('打开网址').click();
+  await p.getByTitle('打开链接').click();
   await p.getByTitle('添加书签').click();
   assert.equal(await p.locator('.ca-web-links .codex-aurora-grow:is(button)').count(),2);
   assert.equal(await p.locator('iframe').count(),0);
@@ -583,12 +583,12 @@ test('web player and local wall switch without concurrent playback, Esc returns 
   await p.locator('.codex-aurora-launch').click();
   await add(p,[clip]);
   await p.waitForFunction(()=>document.querySelector('video')?.currentTime>0);
-  await p.getByTitle('网页背景',{exact:true}).click();
-  await p.getByLabel('网页地址').fill('https://media.example.test/clip.webm');
-  await p.getByTitle('打开网址').click();
+  await p.getByTitle('网络媒体',{exact:true}).click();
+  await p.getByLabel('链接地址').fill('https://media.example.test/clip.webm');
+  await p.getByTitle('打开链接').click();
   await p.waitForFunction(()=>document.querySelector('.ca-web-player video')?.currentTime>0);
   assert.equal(await p.locator('video').count(),1);
-  await p.getByTitle('设为网页背景').click();
+  await p.getByTitle('设为背景').click();
   assert.equal(await p.locator('body > .ca-web-wall video').count(),1);
   await p.keyboard.press('Alt+w');
   assert.equal(await p.locator('[data-ca-web-full]').count(),1);
@@ -824,11 +824,11 @@ test('v053 web bookmark metadata survives reload, resume is explicit and direct 
   await p.reload();
   const enter=async()=>{
     await p.locator('.codex-aurora-launch').click();
-    await p.getByTitle('网页背景',{exact:true}).click();
+    await p.getByTitle('网络媒体',{exact:true}).click();
   };
   await enter();
-  await p.getByLabel('网页地址').fill('https://media.example.test/clip.webm');
-  await p.getByTitle('打开网址').click();
+  await p.getByLabel('链接地址').fill('https://media.example.test/clip.webm');
+  await p.getByTitle('打开链接').click();
   await p.getByTitle('添加书签').click();
   assert.equal(await p.getByTitle('置顶书签').count(),2);
   await p.getByTitle('置顶书签').last().click();
@@ -841,10 +841,10 @@ test('v053 web bookmark metadata survives reload, resume is explicit and direct 
   await enter();
   assert.equal(loads,saved);
   assert.equal(await p.locator('.ca-web-links button.codex-aurora-grow').first().textContent(),'清晨');
-  await p.getByTitle('继续上次网页').click();
-  await p.getByTitle('重新加载网页').click();
+  await p.getByTitle('继续上次媒体').click();
+  await p.getByTitle('重新加载媒体').click();
   await p.waitForFunction(()=>document.querySelector('.ca-web-player video')?.currentTime>0);
-  await p.getByTitle('设为网页背景').click();
+  await p.getByTitle('设为背景').click();
   await p.keyboard.press('Control+Alt+p');
   assert.ok(await p.locator('.codex-aurora-hud').isVisible());
   assert.ok(await p.getByLabel('播放器布局').isHidden());
@@ -929,4 +929,60 @@ test('v053 remapped chords win over seek and unbound arrows stay unbound',async 
   await p.locator('video').evaluate(v=>v.currentTime=.45);
   await p.keyboard.press('Control+Alt+ArrowLeft');
   assert.ok(await p.locator('video').evaluate(v=>v.currentTime>.4));
+});
+
+test('v054 blocked frames and old bookmarks cannot replace or pause the playing wallpaper',async t=>{
+  const p=await browser.newPage();
+  t.after(()=>p.close());
+  p.setDefaultTimeout(4000);
+  let requests=0;
+  await p.route('https://**/*',route=>{requests++;return route.abort();});
+  await p.goto(preview);
+  await p.evaluate(()=>{
+    const policy=document.createElement('meta');
+    policy.httpEquiv='Content-Security-Policy';
+    policy.content="frame-src 'none'";
+    document.head.append(policy);
+    const url='https://www.youtube.com/embed/abc12345678';
+    localStorage.setItem('codex-aurora.web.v1',JSON.stringify({favorites:[url],history:[url]}));
+    localStorage.setItem('codex-aurora.preferences.v1',JSON.stringify({smartEmbed:true}));
+    Aurora.uninstall(); Aurora.install();
+  });
+  await p.locator('.codex-aurora-launch').click();
+  await add(p,clip);
+  await p.waitForFunction(()=>document.querySelector('.codex-aurora-wall video')?.currentTime>0);
+  const original=await p.locator('.codex-aurora-wall video').elementHandle();
+  await p.locator('[data-tab=web]').click();
+  await p.locator('.ca-web-links button.codex-aurora-grow').first().click();
+  assert.equal(await p.locator('iframe,webview,.ca-web-player').count(),0);
+  assert.equal(await p.locator('[data-preference=smartEmbed]').count(),0);
+  assert.ok(await p.locator('.ca-browser .ca-link').isVisible());
+  assert.equal(await p.locator('.ca-browser .ca-link').getAttribute('href'),'https://www.youtube.com/embed/abc12345678');
+  assert.equal(await p.getByTitle('继续上次媒体').count(),1);
+  assert.ok(await p.getByTitle('继续上次媒体').isHidden());
+  assert.ok(await original.evaluate(v=>v.isConnected && !v.paused));
+  await p.locator('.ca-address input').fill('https://vimeo.com/123');
+  await p.locator('.ca-address input').press('Enter');
+  assert.ok(await original.evaluate(v=>v.isConnected && !v.paused));
+  assert.equal(await p.locator('iframe,webview,.ca-web-player').count(),0);
+  assert.equal(requests,0);
+});
+
+test('v054 a web page disguised as a media URL never replaces the live local decoder',async t=>{
+  const p=await browser.newPage();
+  t.after(()=>p.close());
+  p.setDefaultTimeout(4000);
+  await p.route('https://media.example.test/**',r=>r.fulfill({contentType:'text/html',body:'<p>No media</p>'}));
+  await p.goto(preview);
+  await p.locator('.codex-aurora-launch').click();
+  await add(p,clip);
+  await p.waitForFunction(()=>document.querySelector('.codex-aurora-wall video')?.currentTime>0);
+  const original=await p.locator('.codex-aurora-wall video').elementHandle();
+  await p.locator('[data-tab=web]').click();
+  await p.locator('.ca-address input').fill('https://media.example.test/none.mp4');
+  await p.locator('.ca-address input').press('Enter');
+  await p.waitForFunction(()=>document.querySelector('.ca-browser .ca-hint')?.textContent.includes('无法'));
+  assert.ok(await original.evaluate(v=>v.isConnected && !v.paused));
+  assert.equal(await p.locator('.ca-web-player').count(),0);
+  assert.ok(await p.locator('.ca-web-dock').isHidden());
 });

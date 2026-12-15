@@ -123,7 +123,7 @@ export function install(rawCatalog) {
   function choose(item, enable = true, restoring = false, walk = false) {
     generation++;
     if (!item && !restoring) lastStable = null;
-    if (webMode && item) ui.web.stop();
+    if (item && (webMode || ui.web.loading)) ui.web.stop();
     if (!walk) forward.length=0;
     active = item;
     broken = null;
@@ -216,7 +216,7 @@ export function install(rawCatalog) {
     state[key] = value;
     if(key==='muted'&&!value&&!state.volume)state.volume=35;
     if (!state.enabled) state.peek = state.held = false;
-    if (key==='enabled' && !value && webMode)ui.web.stop();
+    if (key==='enabled' && !value && (webMode || ui.web.loading))ui.web.stop();
     if (key === 'volume') state.muted = !value;
     if (key === 'shuffle') history.length = forward.length = 0;
     if (key === 'enabled' && value) broken = null;
