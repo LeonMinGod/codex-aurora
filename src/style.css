@@ -1,4 +1,4 @@
-/* Only paint the app shell. Leave message cards, menus and dialogs alone. */
+/* Native surfaces change only while the wallpaper is active. */
 :root[data-codex-aurora] {
   --codex-aurora-tint: 14 16 24;
   --codex-aurora-glass: rgb(26 29 40 / .55);
@@ -30,6 +30,59 @@
 :root[data-codex-aurora="glass"] [data-composer-surface-variant]:not([data-composer-surface-variant="inline"], [data-composer-surface-variant="document"]) {
   --composer-layout-surface-background: var(--codex-aurora-glass) !important;
   --composer-layout-surface-backdrop-filter: blur(16px) !important;
+}
+/* Settings and new tabs have an additional paint layer inside the shell.
+   Tint the surface itself so labels, warning colors and buttons stay opaque. */
+:root[data-codex-aurora] {
+  --ca-pane: rgb(28 36 54 / .26);
+  --ca-card: rgb(31 40 59 / .48);
+  --ca-raised: rgb(40 49 70 / .79);
+  --ca-sticky: rgb(35 44 63 / .84);
+}
+:root[data-codex-aurora]:is([data-theme="light"], .electron-light:not([data-theme])) {
+  --ca-pane: rgb(246 249 255 / .52);
+  --ca-card: rgb(245 248 255 / .64);
+  --ca-raised: rgb(249 251 255 / .87);
+  --ca-sticky: rgb(242 246 255 / .88);
+}
+:root[data-codex-aurora] :is(
+  [data-settings-panel] > .electron\:bg-surface,
+  [data-app-shell-tabs] > [class*="--app-shell-panel-background"]
+) {
+  background-color: var(--ca-pane) !important;
+}
+:root[data-codex-aurora] [data-code-block] {
+  background-color: var(--ca-card) !important;
+}
+:root[data-codex-aurora] :is(
+  [data-code-block] > .sticky[data-markdown-copy],
+  [data-summary-panel-variant] header.sticky
+) {
+  background-color: var(--ca-sticky) !important;
+}
+:root[data-codex-aurora] [data-summary-panel-variant] header.sticky::before {
+  background-color: transparent !important;
+}
+/* Floating surfaces overlap other text. Keep a denser tint even when video
+   smooth mode disables live blur. Preserve scrims and colored toast variants. */
+:root[data-codex-aurora] :is(
+  [data-summary-panel-variant],
+  .codex-dialog, [role="alertdialog"], dialog[open],
+  [role="dialog"]:is([aria-modal="true"], .bg-surface, .bg-surface-elevated, .bg-surface-elevated-secondary),
+  [role="alert"]:is(.bg-surface, .bg-callout-surface, .bg-surface-elevated, .bg-surface-elevated-secondary),
+  [data-thread-composer-backdrop] :is(.bg-callout-surface, .bg-surface-elevated-secondary.rounded-2xl),
+  [data-sonner-toast][data-styled="true"]:not([data-rich-colors="true"])
+):not([data-stripe-checkout-dialog]) {
+  background-color: var(--ca-raised) !important;
+  backdrop-filter: var(--ca-floating-blur, none) !important;
+}
+/* Some dialogs put a second solid sheet immediately inside the frame. */
+:root[data-codex-aurora] :is(.codex-dialog, [role="alertdialog"], [role="dialog"][aria-modal="true"]):not([data-stripe-checkout-dialog])
+  > :is(div, section):is(.bg-surface, .bg-surface-elevated, .bg-surface-elevated-secondary):only-child {
+  background-color: transparent !important;
+}
+:root[data-codex-aurora="glass"]:not([data-codex-aurora-smooth]) {
+  --ca-floating-blur: blur(16px) saturate(115%);
 }
 .codex-aurora-wall {
   position: fixed; inset: 0; overflow: hidden; z-index: -1; pointer-events: none;

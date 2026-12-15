@@ -1,4 +1,4 @@
-# Codex Aurora · 极光炫影 0.5.5
+# Codex Aurora · 极光炫影 0.5.6
 
 Windows x64 的独立动态背景工具。支持 Microsoft Store 版 Codex，便携版无需另装 Node、浏览器插件或桌面扩展。
 
@@ -32,6 +32,7 @@ Windows x64 的独立动态背景工具。支持 Microsoft Store 版 Codex，便
 - 按 Steam 注册表和库配置读取 Wallpaper Engine 创意工坊及 myprojects 中的本地媒体，按文件路径去重，跳过场景、网页、应用和不可读素材。不会向 AGY 或 Steam 写入任何数据。读取 Wallpaper Engine 的当前列表和已存列表，收集自建项目。AGY 同步时以 Steam 前缀标记的列表归入 Steam 组，同一顺序的 Steam 列表按内容去重，允许同名不同内容。
 - 启动器按媒体 ID 核对本地索引及文件类型，用浏览器的 File 和临时 Blob 地址提供封面与播放文件。不启动 HTTP 媒体服务，不更改 Codex 内容安全策略。每页最多读取 12 张封面，翻页和离开时释放缩略图。视频播放时按需读取原文件。程序包不包含个人媒体。
 - 视频流畅模式默认开启。播放视频时关闭实时背景滤镜，分屏使用单路解码和最高 1280 × 800 的合成画布。关闭流畅模式可恢复实时模糊。壁纸生效时会去掉 Codex 在标题栏下方和输入框周围的深色渐隐层，关闭壁纸后恢复。
+- 壁纸生效时，设置页、右侧标签页、消息代码块和「更改／来源」卡片使用按明暗主题调整的半透明底色。常规对话框和输入区提示的底色更厚，文字和按钮保持原本的不透明度。开启毛玻璃时小型浮层会模糊背后内容，视频流畅模式下只调底色。关闭壁纸后恢复原生外观。
 
 - 默认通过文件选择器直接播放，不复制到项目。只有点书签才会把副本写入当前应用的 IndexedDB，单项最多 256 MiB，合计 1 GiB。再次点书签取消保存。当前页缺封面的视频会逐个抽帧，手动导入项无需先播放。临时缩略图最多缓存 32 张，翻页或关闭时中止未完成的读取。
 - 偏好、播放队列、收藏、最近播放和自建列表保存在客户端本机。列表使用素材标识，下次进入媒体库时重新匹配，不记录临时播放地址。AGY、Steam、本地关联和已点书签保存的导入项可跨启动恢复，普通临时导入只在当前会话可用。若有临时文件，请先保存或移出队列，再创建播放列表。
@@ -66,7 +67,7 @@ Windows x64 的独立动态背景工具。支持 Microsoft Store 版 Codex，便
 
 ## 开发
 
-Windows x64，Node.js 22 或更高版本，Windows PowerShell，.NET Framework 4.8。构建 Windows 版前准备 NuGet 包 Microsoft.Web.WebView2 1.0.3719.77，默认从当前用户的 NuGet 包缓存读取，也可将 WEBVIEW2_SDK_DIR 指向该版本的解包根目录。启动器内嵌托管组件和 x64 加载器，首次打开网页时将加载器写入本机版本目录。运行 `npm ci --ignore-scripts`、`npm run build`、`npm test`。浏览器测试使用本机 Chrome 或 Edge，可用 CHROME_PATH 指定 Chromium 可执行文件。构建会在 dist 下的 v0.5.5 目录生成启动器与便携包，并更新顶层便携包和离线预览。离线预览使用模拟窗口，不会读取本机 AGY 或 Steam 库。可选运行 `scripts/Use-Desktop.ps1` 更新指向本项目历史版本的已有桌面快捷方式，旧链接会备份进 dist。
+Windows x64，Node.js 22 或更高版本，Windows PowerShell，.NET Framework 4.8。构建 Windows 版前准备 NuGet 包 Microsoft.Web.WebView2 1.0.3719.77，默认从当前用户的 NuGet 包缓存读取，也可将 WEBVIEW2_SDK_DIR 指向该版本的解包根目录。启动器内嵌托管组件和 x64 加载器，首次打开网页时将加载器写入本机版本目录。运行 `npm ci --ignore-scripts`、`npm run build`、`npm test`。浏览器测试使用本机 Chrome 或 Edge，可用 CHROME_PATH 指定 Chromium 可执行文件。构建会在 dist 下的 v0.5.6 目录生成启动器与便携包，并更新顶层便携包和离线预览。离线预览使用模拟窗口，不会读取本机 AGY 或 Steam 库。可选运行 `scripts/Use-Desktop.ps1` 更新指向本项目历史版本的已有桌面快捷方式，旧链接会备份进 dist。
 
 安装 Chrome 和 WebView2 Runtime 后，可运行 `node scripts/check-webview.mjs`，用离屏测试窗口和内存 HTTPS 页面检查网页交互、切换、画面传输及释放。该测试不连接 Store 客户端。
 

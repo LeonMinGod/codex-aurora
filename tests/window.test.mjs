@@ -1067,3 +1067,71 @@ test('v055 leaving an unshared page stops the guest without a single wallpaper r
   assert.equal(await p.evaluate(()=>requests.some(r=>r.mode==='wall')),false);
   assert.equal(await p.locator('.ca-web-player,[data-ca-web]').count(),0);
 });
+
+async function nativeSurfaces(t) {
+  const p=await launch(t);
+  await p.evaluate(()=>{
+    const css=document.createElement('style');
+    css.textContent=`
+      .qa-host .solid,.qa-host .sticky::before {background-color:rgb(24 24 24)}
+      .qa-host .sticky::before {content:""}
+      .qa-host button {background:rgb(14 100 180)}
+    `;
+    document.head.append(css);
+    document.body.insertAdjacentHTML('beforeend',`<div class="qa-host">
+      <div data-settings-panel><div id="settings" class="solid electron:bg-surface"></div></div>
+      <div data-app-shell-tabs><div id="tab" class="solid bg-[var(--app-shell-panel-background,var(--color-surface))]">
+        <div data-app-shell-tab-panel-controller><div data-new-tab-scroll-root></div></div>
+      </div></div>
+      <div data-code-block id="code" class="solid"><div data-markdown-copy class="sticky solid" id="codeTitle"></div></div>
+      <div data-summary-panel-variant id="summary" class="solid bg-surface-elevated-secondary">
+        <div><header class="solid sticky bg-surface-elevated-secondary" id="summaryTitle"></header></div>
+      </div>
+      <div role="alertdialog" id="balance" class="codex-dialog solid"><button id="confirm"></button></div>
+      <div role="dialog" aria-modal="true" class="solid bg-surface-elevated-secondary" id="modal"><div class="solid bg-surface" id="sheet"></div></div>
+      <div data-thread-composer-backdrop><div role="alert" class="solid bg-callout-surface" id="notice"></div></div>
+      <div class="solid bg-surface" id="other"></div>
+    </div>`);
+  });
+  return p;
+}
+
+test('v056 wallpaper reveals the settings and tab backing layers and restores their original colors',async t=>{
+  const p=await nativeSurfaces(t);
+  const colors=()=>p.evaluate(()=>['settings','tab','code','codeTitle','summary','summaryTitle','other']
+    .map(id=>getComputedStyle(document.getElementById(id)).backgroundColor));
+  const before=await colors();
+  await add(p,gif);
+  await p.waitForSelector('.codex-aurora-stage img');
+  const dark=await colors();
+  assert.ok(dark.slice(0,6).every(c=>c.startsWith('rgba(')));
+  assert.equal(dark[6],before[6]);
+  assert.equal(await p.evaluate(()=>getComputedStyle(document.querySelector('#summaryTitle'),'::before').backgroundColor),'rgba(0, 0, 0, 0)');
+  await p.evaluate(()=>document.documentElement.dataset.theme='light');
+  const light=await colors();
+  assert.ok(light.slice(0,6).every((c,i)=>c!==dark[i]&&c.startsWith('rgba(')));
+  await close(p);
+  await p.keyboard.press('Alt+9');
+  assert.deepEqual(await colors(),before);
+});
+
+test('v056 neutral dialogs and composer alerts retain legible surfaces and untouched controls in smooth mode',async t=>{
+  const p=await nativeSurfaces(t);
+  await add(p,clip);
+  await p.waitForFunction(()=>document.querySelector('.codex-aurora-wall video')?.readyState>=2 && document.documentElement.hasAttribute('data-codex-aurora-smooth'));
+  const read=()=>p.evaluate(()=>['balance','modal','notice','confirm','settings'].map(id=>{
+    const s=getComputedStyle(document.getElementById(id));
+    return [s.backgroundColor,s.opacity,s.backdropFilter];
+  }));
+  const values=await read();
+  for(const [color,opacity] of values.slice(0,3)){
+    assert.match(color,/^rgba\(/);
+    assert.ok(parseFloat(color.split(',').at(-1))>=.65);
+    assert.equal(opacity,'1');
+  }
+  assert.equal(await p.locator('#sheet').evaluate(e=>getComputedStyle(e).backgroundColor),'rgba(0, 0, 0, 0)');
+  assert.equal(values[3][0],'rgb(14, 100, 180)');
+  assert.equal(values[4][2],'none');
+  await p.evaluate(()=>Aurora.uninstall());
+  assert.ok((await read()).slice(0,3).every(([color])=>color==='rgb(24, 24, 24)'));
+});
