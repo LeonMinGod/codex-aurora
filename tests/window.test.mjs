@@ -1543,3 +1543,39 @@ test('v0512 modifier HUD works over a composer with no detected video and leaves
   assert.ok(await hud.isHidden());
   assert.ok(!await p.evaluate(()=>requests.some(r=>r.op==='toggle')));
 });
+
+test('guest wallpaper fills same-origin frames on late video, follows replacement and restores layout', async t=>{
+  const page=await browser.newPage({viewport:{width:960,height:540}});
+  t.after(()=>page.close());
+  await page.setContent('<iframe style="width:400px;height:280px"></iframe>');
+  await page.addScriptTag({path:resolve('windows/GuestMedia.js')});
+  const results=await page.evaluate(async src=>{
+    const frame=document.querySelector('iframe'),doc=frame.contentDocument;
+    const read=window.__auroraGuestMedia;
+    const original=frame.outerHTML;
+    const empty=read('enter')===null && frame.outerHTML===original;
+    async function video(){
+      const v=doc.createElement('video');
+      v.controls=true;
+      v.style.cssText='width:180px;height:200px;max-width:200px';
+      doc.body.append(v);
+      await new Promise((resolve,reject)=>{v.onloadeddata=resolve;v.onerror=reject;v.src=src;});
+      return v;
+    }
+    const fills=el=>{
+      const r=el.getBoundingClientRect(),w=el.ownerDocument.defaultView;
+      return !r.x && !r.y && r.width===w.innerWidth && r.height===w.innerHeight;
+    };
+    const first=await video(),style=first.style.cssText;
+    const restored=v=>v.controls && v.style.cssText===style && !v.hasAttribute('popover');
+    read('poll');
+    const expanded=fills(frame)&&fills(first)&&!first.controls&&first.paused;
+    first.remove();
+    const second=await video();
+    read('poll');
+    const replaced=fills(frame)&&fills(second)&&restored(first);
+    read('leave');
+    return {empty,expanded,replaced,restored:frame.outerHTML===original && restored(second)};
+  },'data:video/webm;base64,'+clip.buffer.toString('base64'));
+  assert.deepEqual(results,{empty:true,expanded:true,replaced:true,restored:true});
+});

@@ -235,7 +235,7 @@ export function networkMedia({el,button,icon},actions,signal) {
         resume.hidden=hud.hidden=true;
         previous.hidden=next.hidden=sound.hidden=tools.hidden=dock.hidden=false;
         showSound();
-        note.textContent='设为背景会将网页画面传入 Codex，请避免显示隐私信息。';
+        note.textContent='设为背景时自动铺满主视频。未识别到视频时显示整页，请留意隐私。';
         actions.web(true);
         place(true);
       }
@@ -255,7 +255,7 @@ export function networkMedia({el,button,icon},actions,signal) {
       }
       if(result.blocked && !site.dataset.blocked){
         site.dataset.blocked='true';
-        note.textContent='已拦截弹窗或跨站跳转。设为背景会将网页画面传入 Codex。';
+        note.textContent='已拦截弹窗或跨站跳转。设为背景时自动铺满主视频，未识别时显示整页。';
       }
       previous.disabled=!result.back;
       next.disabled=!result.forward;

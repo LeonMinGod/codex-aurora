@@ -23,7 +23,7 @@ namespace CodexAurora {
     // input or visible native window is involved in this test.
     sealed class FixtureGuest : WebGuest {
         internal int navigations;
-        internal bool advancing;
+        internal bool advancing, restored;
         internal bool clicked, popup, redirected, soundOn, early;
         bool dock, full, hidden, simulatedBlur;
         CoreWebView2 fixture;
@@ -37,6 +37,7 @@ namespace CodexAurora {
                 else if(owner.Bounds.Contains(overlay.Bounds) && overlay.Width>200 && overlay.Height>100) {
                     dock=true;
                     if(navigations==0)early=true;
+                    if(hidden && !checkingReturn && fixture!=null) CheckReturn();
                     if(full && !hidden && !simulatedBlur && fixture!=null) {
                         simulatedBlur=true;
                         // This test page pauses itself when focus moves to the host's Apply button.
@@ -46,11 +47,20 @@ namespace CodexAurora {
             };
         }
 
+        bool checkingReturn;
+        async void CheckReturn() {
+            checkingReturn=true;
+            restored=await fixture.ExecuteScriptAsync("v.parentElement===document.querySelector('main') && v.controls && v.getBoundingClientRect().width<innerWidth*.6 && !v.matches(':popover-open')")=="true";
+        }
+
         protected override void Navigate(CoreWebView2 page, string url) {
             const string origin = "https://aurora-fixture.invalid/";
             if (url != origin) throw new InvalidDataException();
-            const string html = @"<!doctype html><style>*{margin:0}video{width:100vw;height:100vh;object-fit:cover}</style>
-                <video autoplay loop muted playsinline></video><img src='/slow'>
+            const string html = @"<!doctype html><style>*{margin:0}body{background:#00ff00;height:170vh}
+                main{margin:65px 0 0 12%;width:55vw;height:46vh;overflow:hidden;transform:translateZ(0)}
+                video{width:100%;height:100%;object-fit:contain;max-width:640px}
+                aside{position:fixed;inset:0 0 0 75%;background:#00ff00;z-index:2147483647}</style>
+                <main><video autoplay loop muted playsinline controls></video></main><aside></aside><img src='/slow'>
                 <button onclick='window.beforeAd=ticks;this.remove();window.open(&quot;https://popup.invalid/&quot;);location.assign(&quot;https://redirect.invalid/&quot;)'>test</button>
                 <script>const v=document.querySelector('video');let ticks=0,blurPaused=false;
                 window.addEventListener('blur',()=>{if(!v.paused){v.pause();blurPaused=true}});
@@ -118,7 +128,7 @@ namespace CodexAurora {
                         }
                         Console.Error.WriteLine("early={0} soundOn={1} popup={2} redirect={3} same={4} resumed={5}",
                             guest.early,guest.soundOn,guest.popup,guest.redirected,guest.clicked,guest.advancing);
-                        if (guest.navigations!=1 || !guest.clicked || !guest.advancing || !guest.early ||
+                        if (!guest.restored || guest.navigations!=1 || !guest.clicked || !guest.advancing || !guest.early ||
                             !guest.soundOn || !guest.popup || !guest.redirected) throw new InvalidDataException();
                     } catch (Exception ex) {
                         Console.Error.WriteLine(ex.GetType().Name);

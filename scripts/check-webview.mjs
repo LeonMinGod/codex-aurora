@@ -106,10 +106,24 @@ try {
  await p.getByTitle('设为背景').click();
  await p.waitForFunction(()=>window.draws>0);
  const sample=()=>p.locator('.ca-web-wall canvas').evaluate(c=>Array.from(c.getContext('2d').getImageData(10,10,1,1).data));
+ // A green surround and a high-z sidebar must never reach the wallpaper.
+ const checkVideo=async()=>{
+   const pageVisible=await p.locator('.ca-web-wall canvas').evaluate(c=>{
+     const ctx=c.getContext('2d');
+     return [10,c.width-11].some(x=>[10,c.height-11].some(y=>{
+       const [r,g,b]=ctx.getImageData(x,y,1,1).data;
+       return g>210 && r<40 && b<40;
+     }));
+   });
+   assert.equal(pageVisible,false);
+ };
+ step='video-only first frame';
+ await checkVideo();
  const initial=await sample();
  await p.waitForTimeout(3200);
  const count=await p.evaluate(()=>window.draws);
  assert.ok(count>15);
+ await checkVideo();
  assert.notDeepEqual(initial,await sample());
  step='guest playback';
  await p.keyboard.down('Control');
@@ -143,6 +157,7 @@ try {
  await p.getByTitle('设为背景').click();
  await p.waitForTimeout(700);
  assert.ok(await play.isVisible());
+ await checkVideo();
  step='HUD resume';
  await p.keyboard.press('Alt+0');
  await pause.waitFor();
@@ -161,7 +176,7 @@ try {
  await p.evaluate(()=>Aurora.uninstall());
  await running;
  assert.equal((await exit)[0],0);
- console.log('WebView2 OK, navigation=1, dock/full/dock/wall/dock/wall/dock, focus pause recovered, manual pause retained, HUD controls OK, interactive frames=0, rendered='+count+', release=1');
+ console.log('WebView2 OK, navigation=1, dock/full/dock/wall/dock/wall/dock, video-only corners + restored page, focus pause recovered, manual pause retained, HUD controls OK, interactive frames=0, rendered='+count+', release=1');
 } catch(e) {
  console.error('WebView2 failed',step,failed||e.name);
  process.exitCode=1;

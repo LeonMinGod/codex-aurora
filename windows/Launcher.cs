@@ -8,7 +8,7 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("Codex Aurora")]
 [assembly: AssemblyProduct("Codex Aurora")]
-[assembly: AssemblyVersion("0.5.12.0")]
+[assembly: AssemblyVersion("0.5.13.0")]
 
 namespace CodexAurora {
     sealed class Launcher : Form {

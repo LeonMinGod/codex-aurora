@@ -17,6 +17,52 @@
     scan(document);
     return best;
   }
+  // Raise the existing player into its document's top layer. Transform and
+  // overflow on site wrappers cannot clip it there. Never reparent a video or
+  // iframe (which can restart the stream), or fullscreen the user's desktop.
+  let projected=null, layers=[];
+  function project(video) {
+    if(projected===video)return;
+    for(const restore of layers.reverse())restore();
+    layers=[];
+    projected=video;
+    for(let node=video;node;node=node.ownerDocument.defaultView.frameElement) {
+      const doc=node.ownerDocument;
+      const sheet=new doc.defaultView.CSSStyleSheet();
+      sheet.replaceSync(`
+        :root { scrollbar-width:none !important }
+        [data-aurora-wall] {
+          position:fixed !important; inset:0 !important;
+          width:100vw !important; height:100vh !important;
+          max-width:none !important; max-height:none !important;
+          min-width:0 !important; min-height:0 !important;
+          margin:0 !important; padding:0 !important; border:0 !important;
+          border-radius:0 !important; transform:none !important;
+          object-fit:cover !important; object-position:center !important;
+          background:black !important; transition:none !important;
+        }`);
+      doc.adoptedStyleSheets.push(sheet);
+      const popover=node.getAttribute('popover');
+      const raise=!node.matches(':popover-open,:fullscreen');
+      const controls=node===video && node.controls;
+      node.setAttribute('data-aurora-wall','');
+      if(controls)node.controls=false;
+      if(raise) {
+        node.popover='manual';
+        node.showPopover();
+      }
+      layers.push(()=>{
+        if(raise) {
+          if(node.matches(':popover-open'))node.hidePopover();
+          if(popover===null)node.removeAttribute('popover');
+          else node.setAttribute('popover',popover);
+        }
+        if(controls)node.controls=true;
+        node.removeAttribute('data-aurora-wall');
+        doc.adoptedStyleSheets=doc.adoptedStyleSheets.filter(s=>s!==sheet);
+      });
+    }
+  }
   function rememberPlaying() {
     const v=mainVideo();
     if (v && !v.paused) lostFocus={video:v,time:performance.now()};
@@ -30,7 +76,13 @@
     v.play().catch(()=>{if(v===mainVideo() && v.paused)playDenied=true;});
   }
   function control(op,value) {
+    if(op==='leave'){
+      clearIntent();
+      project(null);
+      return null;
+    }
     const v=mainVideo();
+    project(v);
     if(op==='enter'){
       transfer=v && (!v.paused || (lostFocus?.video===v && performance.now()-lostFocus.time<1800)) ? v : null;
       lostFocus=null;
@@ -39,7 +91,7 @@
       // One check on handoff only. Never run a keep-playing loop.
       if(transfer && transfer===v && v.paused)play(v);
       clearIntent();
-    } else if(op==='leave')clearIntent();
+    }
     if(!v)return null;
     switch(op) {
       case 'toggle':
