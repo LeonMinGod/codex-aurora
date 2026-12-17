@@ -45,6 +45,10 @@ if (process.platform !== 'win32') {
   run(executable, ['--self-test']);
   const archive = { 'Codex Aurora.exe': await readFile(executable) };
   for (const name of ['README.md', 'LICENSE']) archive[name] = await readFile(name);
+  // Keep the README's relative image links usable after extracting the portable ZIP.
+  for (const [, path] of archive['README.md'].toString('utf8').matchAll(/!\[[^\]]*\]\((docs\/screenshots\/[\w.-]+)\)/g)) {
+    archive[path] = await readFile(path);
+  }
   const zip = zipSync(archive);
   await writeFile(join(dir, 'codex-aurora-win-x64.zip'), zip);
   await writeFile('dist/codex-aurora-win-x64.zip', zip);
