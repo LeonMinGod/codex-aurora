@@ -5,6 +5,8 @@ function viewport(dock,mode) {
   if(mode==='wall')return {width,height};
   if(document.querySelector('dialog[open],[role=dialog][aria-modal=true]'))return {width,height};
   if(mode==='full')return {width,height,left:0,top:72,right:width,bottom:height};
+  // The bookmark popover sits in the DOM above the dock; the native view would hide it.
+  if(dock.hasAttribute('data-covered'))return {width,height};
   const panel=dock.closest('[open]');
   if(!panel)return {width,height};
   const r=dock.getBoundingClientRect(),bounds=panel.getBoundingClientRect();
@@ -19,10 +21,12 @@ function viewport(dock,mode) {
 // One outstanding request, one decoded frame. No URL or page script comes back
 // from the guest, and no frame enters the document during interactive browsing.
 export function browse(send,url,dock,canvas,onState,onError,muted) {
-  let timer,busy=false,closed=false,mode='dock',revision=0,ready=false;
+  let timer,layoutRaf=0,busy=false,closed=false,mode='dock',revision=0,ready=false;
+  const ctx=canvas.getContext('2d',{alpha:false,desynchronized:true});
   const deadline=setTimeout(()=>onError('timeout'),20000);
+  const fastUntil=performance.now()+1500;
   const queue=[{op:'open',url}];
-  const playbackOps=new Set(['toggle','volume','speed','jump','seek','unmute']);
+  const playbackOps=new Set(['toggle','volume','speed','jump','seek','unmute','focus']);
   function schedule(delay=0) {
     if(closed || busy)return;
     clearTimeout(timer);
@@ -31,9 +35,10 @@ export function browse(send,url,dock,canvas,onState,onError,muted) {
   async function exchange(){
     busy=true;
     const version=revision;
-    let dockShown=false;
+    let dockShown=false,gotFrame=false;
     try{
-      const reply=await send({...queue.shift()||{op:'poll'},mode,muted,...viewport(dock,mode)});
+      const bounds=ready?viewport(dock,mode):{width:innerWidth,height:innerHeight};
+      const reply=await send({...queue.shift()||{op:'poll'},mode,muted,...bounds});
       if(closed)return;
       if(reply.error){onError(reply.error);return;}
       if(reply.ready && !ready){
@@ -42,13 +47,14 @@ export function browse(send,url,dock,canvas,onState,onError,muted) {
       }
       if(version===revision || !reply.ready)onState(reply);
       if(!closed && version===revision && mode==='wall' && reply.frame){
-        const data=Uint8Array.fromBase64(reply.frame);
+        gotFrame=true;
+        const data=Uint8Array.fromBase64?Uint8Array.fromBase64(reply.frame):Uint8Array.from(atob(reply.frame),c=>c.charCodeAt(0));
         const bitmap=await createImageBitmap(new Blob([data],{type:'image/jpeg'}));
         try{
           if(closed || version!==revision)return;
           if(canvas.width!==bitmap.width)canvas.width=bitmap.width;
           if(canvas.height!==bitmap.height)canvas.height=bitmap.height;
-          canvas.getContext('2d',{alpha:false}).drawImage(bitmap,0,0);
+          ctx?.drawImage(bitmap,0,0);
         }finally{bitmap.close();}
       }
     }catch{
@@ -56,14 +62,18 @@ export function browse(send,url,dock,canvas,onState,onError,muted) {
     }finally{
       busy=false;
       // The first ready reply reveals the dock. Send its bounds immediately.
-      schedule(dockShown || queue.length || version!==revision?0:mode==='wall'?16:90);
+      const delay=mode==='wall'?(gotFrame?16:45):!ready && performance.now()<fastUntil?25:250;
+      schedule(dockShown || queue.length || version!==revision?0:delay);
     }
   }
-  function layout(){schedule();}
+  function layout(){
+    if(!layoutRaf)layoutRaf=requestAnimationFrame(()=>{layoutRaf=0;schedule();});
+  }
   window.addEventListener('scroll',layout,true);
   window.addEventListener('resize',layout);
   schedule();
   return {
+    layout,
     move(next){
       if(mode===next)return;
       if(next!=='wall'){
@@ -80,13 +90,14 @@ export function browse(send,url,dock,canvas,onState,onError,muted) {
       schedule();
       return muted;
     },
-    close(){
+    close(keepView=false){
       closed=true;
       clearTimeout(deadline);
       clearTimeout(timer);
+      if(layoutRaf)cancelAnimationFrame(layoutRaf);
       window.removeEventListener('scroll',layout,true);
       window.removeEventListener('resize',layout);
-      send({op:'stop'}).catch(()=>onError('stop'));
+      if(!keepView)send({op:'stop'}).catch(()=>onError('stop'));
     }
   };
 }

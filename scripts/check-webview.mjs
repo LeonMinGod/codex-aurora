@@ -98,7 +98,7 @@ try {
  await p.getByTitle('媒体全屏交互').click();
  await p.waitForTimeout(350);
  assert.equal(mode,'full');
- await p.getByTitle('退出全屏交互').click();
+ await p.keyboard.press('Escape');
  await p.waitForTimeout(300);
  assert.equal(mode,'dock');
  assert.equal(frames,0);
@@ -134,6 +134,22 @@ try {
  await p.keyboard.up('Control');
  await p.keyboard.press('Control+Alt+p');
  assert.ok(await hud.isVisible());
+ step='HUD video only';
+ const focus=hud.getByTitle('只看视频');
+ await focus.click();
+ await p.waitForFunction(()=>{
+   const canvas=document.querySelector('.ca-web-wall canvas');
+   const [r,g,b]=canvas.getContext('2d').getImageData(10,10,1,1).data;
+   return g>210 && r<40 && b<40;
+ });
+ assert.equal(await focus.getAttribute('aria-pressed'),'false');
+ await focus.click();
+ await p.waitForFunction(()=>{
+   const canvas=document.querySelector('.ca-web-wall canvas');
+   const [r,g,b]=canvas.getContext('2d').getImageData(10,10,1,1).data;
+   return !(g>210 && r<40 && b<40);
+ });
+ await checkVideo();
  const pause=hud.locator('button[title="暂停"]');
  const play=hud.locator('button[title="播放"]');
  step='HUD first playback';
@@ -169,7 +185,7 @@ try {
  await p.locator('[data-tab=web]').click();
  await p.waitForTimeout(300);
  assert.equal(mode,'dock');
- await p.getByTitle('停止网络媒体').click();
+ await p.getByTitle('停止在线播放').click();
  await p.waitForTimeout(350);
  assert.equal(stops,1);
  assert.equal(await p.locator('.ca-web-player').count(),0);

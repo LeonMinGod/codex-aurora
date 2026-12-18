@@ -1,6 +1,6 @@
 import { createScene } from './scene.js';
 import { createUI } from './ui.js';
-import { clamp, defaults, itemKeys, isAuxiliary, mediaKind, nextIndex } from './model.js';
+import { clamp, defaults, itemKeys, isAuxiliary, isStill, mediaKind, nextIndex, BROWSE_IMAGE_SECONDS } from './model.js';
 import { loadSettings, saveSettings, library } from './storage.js';
 import css from './style.css';
 import { resources } from './gallery.js';
@@ -36,7 +36,7 @@ export function install(rawCatalog) {
   const reduce = matchMedia('(prefers-reduced-motion: reduce)');
   const keys=shortcuts();
   const state = { ...settings, paused: settings.reduceMotion && reduce.matches, pinned: false, held: false, peek: false };
-  let minimized = false;
+  let minimized = false, heldTimer, chordHeld=false, hudPressed=false;
   const currentVideo = () => webMode ? ui.web.video : scene.video;
   const bridge = rawCatalog === 'desktop' ? desktopBridge(signal, hidden => {
     if (minimized === hidden) return;
@@ -57,12 +57,16 @@ export function install(rawCatalog) {
     if(restoringSound || playBlocked)ui.warning('');
     restoringSound=playBlocked=false;
   }
+  function resetPlayback(){
+    clearPlaybackBlock();
+    state.paused=state.reduceMotion && reduce.matches;
+  }
   const forward=[];
   const shelf = collections();
   let lastStable = selected, generation = 0, pendingRestore, collectionDirty = false;
   const items = [], history = [], imported = [];
   const refreshList = () => ui.list(items,active,imported);
-  let active, timer, ui, broken, returnToLibrary = false, order = Date.now();
+  let active, timer, ui, broken, returnToLibrary = false, peekFocus = null, order = Date.now();
   const scene = createScene({
     report,
     samplePoster: (item, video) => ui.sample(item, video),
@@ -75,7 +79,13 @@ export function install(rawCatalog) {
       ui.warning(text);
       render();
     },
-    blocked
+    blocked,
+    ended() {
+      if (!state.browse || !state.enabled || webMode || !active || active.kind !== 'video') return;
+      if (!canStep()) return;
+      if ((state.pauseHidden && isHidden()) || (state.pauseOnBlur && !document.hasFocus()) || (state.reduceMotion && reduce.matches)) return;
+      step(1);
+    }
   });
 
   function blocked(reason, muted) {
@@ -91,11 +101,12 @@ export function install(rawCatalog) {
     state.pinned = true;
     ui.warning('播放未能启动，请点播放器中的播放键。');
     render();
-    rotate();
   }
 
   // Log why we hold playback, so a bare "paused" in the log is known to come from Chromium.
   let holdReason = null;
+  const canRotate=()=> (loaded ? items.length : shelf.queue?.length)>1;
+  const canStep=()=> canRotate() || (loaded && !items.length && imported.length+catalog.items.length>1);
   function render() {
     if (signal.aborted) return;
     const reason = state.paused ? 'user' : state.pauseHidden && isHidden() ? 'minimized' :
@@ -105,7 +116,8 @@ export function install(rawCatalog) {
     const paused = reason !== null || playBlocked;
     const tuning=profile();
     const view={...state,...tuning,paused,muted:(tuning.muted??state.muted)||restoringSound,webMode,
-      customized:Object.keys(tuning).length>0};
+      customized:Object.keys(tuning).length>0,canRotate:canRotate(),
+      canStep:canStep()};
     if(ui.web.remote){
       const video=ui.web.video;
       Object.assign(view,{paused:video?.paused??true,muted:ui.web.muted,
@@ -121,10 +133,12 @@ export function install(rawCatalog) {
     clearTimeout(timer);
     if (deadline) remaining=Math.max(0,deadline-Date.now());
     deadline=0;
-    const interval=state.interval*1000;
+    const browseImage=state.browse && active?.kind==='image';
+    const browseVideo=state.browse && active?.kind==='video';
+    const interval=browseVideo ? 0 : browseImage ? BROWSE_IMAGE_SECONDS*1000 : state.interval*1000;
     if (reset || !remaining) remaining=interval;
-    const possible=interval && active && (loaded ? items.length : shelf.queue?.length)>1;
-    const running=possible && state.enabled && !state.paused && !playBlocked && !webMode && !ui.nav.open &&
+    const possible=interval && active && (browseImage ? canStep() : canRotate());
+    const running=possible && state.enabled && !webMode &&
       (!state.pauseHidden || !isHidden()) && !(state.reduceMotion && reduce.matches) &&
       (!state.pauseOnBlur || document.hasFocus());
     if (running) {
@@ -154,7 +168,7 @@ export function install(rawCatalog) {
     if (!item && !restoring) lastStable = null;
     if (item && (webMode || ui.web.loading)) ui.web.stop();
     if (!walk) forward.length=0;
-    if(active!==item)clearPlaybackBlock();
+    if(active!==item)resetPlayback();
     active = item;
     broken = null;
     state.peek = false;
@@ -186,6 +200,45 @@ export function install(rawCatalog) {
     choose(remembered || pool[nextIndex(pool.indexOf(active),pool.length,direction,state.shuffle)],true,false,true);
   }
 
+  let persistQueue = Promise.resolve();
+  function persistItems(targets) {
+    const run = persistQueue.then(async () => {
+      let savedCount = 0, oversized = 0, failed = 0;
+      for (const item of targets) {
+        if (signal.aborted || item.stream || item.saved || item.busy || (!imported.includes(item) && !items.includes(item))) continue;
+        item.busy = true;
+        refreshList();
+        try {
+          await library('put', item);
+          report('storage-ready');
+          if (signal.aborted) return { savedCount, oversized, failed };
+          if (item.tuning && Object.keys(item.tuning).length) {
+            profiles.set(item.id, item.tuning);
+            delete item.tuning;
+          }
+          item.saved = true;
+          savedCount++;
+        } catch (error) {
+          if (error instanceof RangeError) oversized++;
+          else { failed++; if (!signal.aborted) report('storage-error'); }
+        } finally {
+          item.busy = false;
+        }
+      }
+      if (!signal.aborted) {
+        if (savedCount) {
+          if (active && targets.includes(active)) render();
+          persist();
+          saveCollection();
+        }
+        refreshList();
+      }
+      return { savedCount, oversized, failed };
+    });
+    persistQueue = run.catch(() => {});
+    return run;
+  }
+
   function add(files) {
     const valid = files.filter(mediaKind);
     const newItems = valid.map(file => ({
@@ -196,9 +249,16 @@ export function install(rawCatalog) {
       imported.unshift(...newItems);
       items.push(...newItems);
       choose(newItems[0]);
+      void persistItems(newItems).then(({ savedCount, oversized, failed }) => {
+        if (signal.aborted || (broken && newItems.includes(broken))) return;
+        if (valid.length !== files.length) ui.notify('已跳过空文件或不支持的格式。');
+        else if (oversized > 0) ui.notify('部分大文件超过本机副本上限（256 MiB/1 GiB），建议点「导入本地文件」直接关联原文件长期保留。');
+        else if (failed > 0) ui.notify('本机存储不可用或空间不足，本次会话仍可播放。');
+        else if (savedCount > 0) ui.notify('已导入 ' + savedCount + ' 项并更新媒体库。');
+      });
+    } else if (valid.length !== files.length) {
+      ui.notify('已跳过空文件或不支持的格式。');
     }
-    if (valid.length !== files.length) ui.notify('已跳过空文件或不支持的格式。');
-    else if (valid.length) ui.notify('本次会话可用。点书签保存副本，下次打开时自动加载。');
   }
 
   async function store(item, remove = false) {
@@ -263,6 +323,8 @@ export function install(rawCatalog) {
       for(const k of Object.keys(values))if(values[k]===state[k])delete values[k];
       tune(values);
     }else state[key] = value;
+    if (key==='interval' && state.browse) state.browse=false;
+    if (key==='interval' && value>0) state.groupInterval=value;
     if (!state.enabled) state.peek = state.held = false;
     if (key==='enabled' && !value && (webMode || ui.web.loading))ui.web.stop();
     if (key === 'shuffle') history.length = forward.length = 0;
@@ -272,17 +334,18 @@ export function install(rawCatalog) {
       if (state.enabled && state.resume && !active && lastStable) pendingRestore = resumeLast();
     }
     render();
-    if (['enabled','interval','pauseOnBlur','paused','pauseHidden','reduceMotion'].includes(key)) rotate(key==='interval');
+    if (['enabled','interval','browse','pauseOnBlur','pauseHidden','reduceMotion'].includes(key)) rotate(key==='interval' || key==='browse');
     if(key!=='pinned' && key!=='peek')persist();
   }
 
   function toggle(key) {
+    if(key==='paused' && !webMode && isStill(active))return;
     const temporary=(key==='muted' && restoringSound) || (key==='paused' && playBlocked);
     set(key, !temporary && !(profile()[key]??state[key]));
   }
   function enqueue(item) {
     if (!items.includes(item)) items.unshift(item);
-    if (!active) choose(item); else { refreshList(); rotate(); saveCollection(); }
+    if (!active) choose(item); else { refreshList(); render(); rotate(); saveCollection(); }
   }
   function removeQueued(item) {
     const index = items.indexOf(item);
@@ -291,7 +354,7 @@ export function install(rawCatalog) {
     if (item.id === lastStable) lastStable = null;
     history.length = forward.length = 0;
     if (item === active) choose(items[index] ?? items[0], false);
-    else { refreshList(); saveCollection(); rotate(); }
+    else { refreshList(); render(); saveCollection(); rotate(); }
   }
   function favorite(item) {
     if (shelf.favorites.has(item.id)) shelf.favorites.delete(item.id);
@@ -300,18 +363,32 @@ export function install(rawCatalog) {
     if (saveCollection()) ui.notify(!item.stream && !item.saved && shelf.favorites.has(item.id)
       ? '此收藏仅本次有效。点队列中的书签保存文件后可长期保留。' : '');
   }
-  function saveGroup(title, replace=false) {
+  async function saveGroup(title, replace=false) {
     title = title.trim();
-    if (!title || title.length > 40 || !items.length) return false;
-    if (!replace && shelf.groups.has(title)) { ui.notify('列表名称已存在，请换一个名称。'); return false; }
+    if (!title) return { ok: false, message: '请输入播放列表名称。' };
+    if (title.length > 40) return { ok: false, message: '列表名称最多 40 个字。' };
+    if (!items.length) return { ok: false, message: '当前播放列表为空。' };
+    if (!replace && shelf.groups.has(title)) {
+      const message = '列表名称已存在，请换一个名称。';
+      ui.notify(message);
+      return { ok: false, message };
+    }
+    const unsaved = items.filter(i => !i.saved && !i.stream);
+    if (unsaved.length) await persistItems(unsaved);
+    if (signal.aborted) return { ok: false };
     if (items.some(i => !i.saved && !i.stream)) {
-      ui.notify('队列含临时文件，请先点书签保存，或从队列移除后再创建列表。');
-      return false;
+      const message = '部分大文件无法保存副本，请改用「导入本地文件」重新导入，或移出队列后再保存列表。';
+      ui.notify(message);
+      return { ok: false, message };
     }
     shelf.groups.set(title, items.map(item => item.id));
     refreshList();
-    if (saveCollection()) ui.notify('已保存「' + title + '」，可在播放列表中选择。');
-    return true;
+    const saved = saveCollection();
+    const message = saved
+      ? '已保存播放列表「' + title + '」，可在上方筛选栏切换。'
+      : '本机存储不可用，播放列表仅在本次会话有效。';
+    ui.notify(message);
+    return { ok: true, message };
   }
   function manageGroup(title, name, mode) {
     const members=shelf.groups.get(title);
@@ -346,28 +423,39 @@ export function install(rawCatalog) {
     shelf.missing.clear();
     items.splice(0, items.length, ...rows);
     history.length = 0;
+    state.interval=items.length>1 ? state.groupInterval : 0;
+    if(active===items[0])resetPlayback();
     choose(items[0]);
-    ui.notify('已载入 ' + rows.length + ' 项，可设置轮播间隔。');
   }
   function show() {
     state.peek = false;
+    peekFocus = null;
     state.held = false;
     ui.show();
     if (ui.nav.open && !loaded && !loading) loadLibrary();
     render();
-    rotate();
   }
   function panel() { if (ui.nav.open) ui.nav.close(); else show(); }
   function peek() {
-    if (!scene.visible && !ui.web.video && !ui.web.remote) return;
+    if (!scene.visible && !ui.web.active) return;
     if (state.peek) {
       const resume = returnToLibrary;
+      const prevFocus = peekFocus;
       returnToLibrary = false;
-      if (resume) show(); else toggle('peek');
+      peekFocus = null;
+      if (resume) show();
+      else {
+        toggle('peek');
+        if (prevFocus?.isConnected) prevFocus.focus({ preventScroll: true });
+      }
       return;
     }
     returnToLibrary = ui.nav.open;
     if (returnToLibrary) ui.nav.close();
+    const focused = document.activeElement;
+    peekFocus = !returnToLibrary && focused instanceof HTMLElement && focused !== document.body &&
+      (focused.isContentEditable || focused.closest('input, textarea, select, [role=textbox]')) ? focused : null;
+    if (peekFocus) peekFocus.blur();
     toggle('peek');
   }
   function seek(value) {
@@ -386,6 +474,9 @@ export function install(rawCatalog) {
 
   function destroy() {
     if (signal.aborted) return;
+    peekFocus = null;
+    clearTimeout(heldTimer);
+    heldTimer = null;
     abort.abort();
     clearTimeout(timer);
     scene.reset();
@@ -398,27 +489,41 @@ export function install(rawCatalog) {
     add, choose, step, enqueue, playGroup, favorite, saveGroup, deleteGroup, manageGroup, move, keys,
     clearRecent:()=>{ shelf.clearRecent(); refreshList(); saveCollection(); },
     reorder:rows=>{ shelf.reorder(rows); refreshList(); saveCollection(); },
+    setSort:value=>{ shelf.setSort(value); saveCollection(); },
     clearQueue:()=>{
       shelf.missing.clear();
       items.length=history.length=forward.length=0;
-      set('interval',0);
+      state.interval=0;
       refreshList();
+      render();
+      rotate(true);
+      persist();
       saveCollection();
     },
     openHud:()=>{ state.pinned=true; ui.nav.close(); },
+    closeHud,
     refresh:()=>loadLibrary('scan'),link:bridge?()=>loadLibrary('link'):null,
     unlink:item=>loadLibrary('unlink',item.id),
+    // The launcher resolves the ID to its own path; the page never sees it.
+    reveal:bridge?item=>bridge.reveal(item.id).then(r=>{
+      if(!r?.revealed)ui.notify('找不到原文件，可能已被移动或删除。');
+    },()=>ui.notify('无法打开所在文件夹，请检查启动器连接。')):null,
+    storage:bridge?(op='get')=>bridge.storage(op).then(res=>{
+      if(res?.changed)loadLibrary('scan');
+      return res;
+    }):null,
     skip:jump,
     guest:bridge?.guest,
     web:value=>{
-      clearPlaybackBlock();
+      resetPlayback();
       webMode=value;
       if (value) state.enabled=true;
       state.peek=false;
       render();rotate();
     },webBlocked:blocked,repaint:render,
     webProgress:video=>ui.progress(video),
-    openBrowser:()=>{if(!ui.nav.open)show();ui.tab('web');}, close:()=>ui.nav.close(false),
+    openBrowser:()=>{if(!ui.nav.open)show();ui.tab('web');},
+    close:()=>ui.nav.close(false),
     apply: item => {
       state.interval=0;
       if (!items.includes(item)) items.push(item);
@@ -450,11 +555,17 @@ export function install(rawCatalog) {
   roots.observe(document.head,{childList:true});
   roots.observe(document.body,{childList:true});
   signal.addEventListener('abort',()=>roots.disconnect(),{once:true});
-  ui.panel.addEventListener('close', () => { render(); rotate(); }, { signal });
+  ui.panel.addEventListener('close', render, { signal });
 
   function refresh() {
+    clearTimeout(heldTimer);
+    heldTimer = null;
+    chordHeld=hudPressed=false;
     state.held = false;
-    if (document.hidden || !document.hasFocus()) state.peek = false;
+    if (document.hidden || !document.hasFocus()) {
+      state.peek = false;
+      peekFocus = null;
+    }
     render();
     rotate();
   }
@@ -478,26 +589,57 @@ export function install(rawCatalog) {
   }, { signal });
   window.addEventListener('resize', scene.resize, { signal });
   reduce.addEventListener('change', () => { if (state.reduceMotion && reduce.matches) state.paused = true; refresh(); }, { signal });
-  window.addEventListener('keyup', e => {
-    if (state.held && (!e.altKey || !e.ctrlKey)) { state.held = false; render(); }
-  }, { signal, capture: true });
+  function closeHud(){
+    clearTimeout(heldTimer);
+    state.pinned=state.held=chordHeld=hudPressed=false;
+    render();
+  }
+  function scheduleHide(){
+    clearTimeout(heldTimer);
+    if(!state.held || chordHeld || hudPressed || ui.hud.matches(':hover') || ui.hud.querySelector('select:open'))return;
+    heldTimer=setTimeout(()=>{state.held=false;heldTimer=null;render();},4000);
+  }
+  window.addEventListener('keyup',e=>{
+    if(chordHeld && (!e.altKey || !e.ctrlKey)){chordHeld=false;scheduleHide();}
+  },{signal,capture:true});
+  ui.hud.addEventListener('pointerenter',()=>clearTimeout(heldTimer),{signal});
+  ui.hud.addEventListener('pointerleave',scheduleHide,{signal});
+  ui.hud.addEventListener('pointerdown',e=>{
+    hudPressed=e.target.tagName!=='SELECT';
+    clearTimeout(heldTimer);
+  },{signal});
+  const endPress=()=>{if(hudPressed){hudPressed=false;scheduleHide();}};
+  window.addEventListener('pointerup',endPress,{signal});
+  window.addEventListener('pointercancel',endPress,{signal});
+  ui.hud.addEventListener('change',e=>{
+    if(e.target.tagName==='SELECT'){e.target.blur();endPress();scheduleHide();}
+  },{signal});
+
+  function holdHud() {
+    chordHeld=true;
+    clearTimeout(heldTimer);
+    heldTimer = null;
+    if (!state.held) { state.held = true; render(); }
+  }
 
   function keydown(e) {
-    if (e.defaultPrevented || e.isComposing || e.metaKey || e.getModifierState('AltGraph')) return;
+    if (e.metaKey || e.getModifierState('AltGraph')) return;
+    const recording = e.target instanceof Element && Boolean(e.target.closest('.ca-keys'));
+    const matched = recording ? '' : keys.match(e);
+    const isPeek = matched === 'peek' && (e.altKey || e.ctrlKey);
+    if (!isPeek && (e.defaultPrevented || e.isComposing)) return;
     const editing = e.target instanceof Element &&
       (e.target.isContentEditable || e.target.closest('input, textarea, select, [role=textbox]'));
     // Holding modifiers can show controls over a focused composer without consuming any typing.
-    if(editing && ui.web.remote && !ui.nav.open && !ui.web.interactive && e.ctrlKey && e.altKey &&
-       (e.key==='Alt'||e.key==='Control') && !state.held){state.held=true;render();}
-    if (editing && !(state.peek && e.code === 'Escape')) return;
+    if(e.ctrlKey && e.altKey && !e.shiftKey && !ui.nav.open && !ui.web.interactive && state.enabled &&
+       (webMode ? ui.web.video || ui.web.remote : active) && (e.key==='Alt'||e.key==='Control'))holdHud();
+    if (editing && !isPeek && !(state.peek && e.code === 'Escape')) return;
     let fn;
     if(e.code==='Escape'&&ui.web.interactive)fn=()=>ui.web.interact(false);
     else if(e.code==='Escape'&&state.peek)fn=peek;
+    else if(e.code==='Escape'&&!ui.hud.hidden)fn=closeHud;
     else {
-      if(e.ctrlKey && e.altKey && !e.shiftKey && (webMode ? ui.web.video || ui.web.remote : active) && state.enabled && !ui.nav.open && !state.held){
-        state.held=true;render();
-      }
-      const action=keys.match(e);
+      const action = matched;
       const skip=offset=>()=>jump(offset);
       const commands={panel,interact:()=>ui.web.interact(),browser:()=>ui.web.toggle(),enabled:()=>toggle('enabled'),
         peek,pin:()=>toggle('pinned'),pause:()=>toggle('paused'),mute:()=>toggle('muted'),next:()=>step(1),prev:()=>step(-1),
@@ -521,6 +663,7 @@ export function install(rawCatalog) {
     if (!fn) return;
     e.preventDefault();
     e.stopPropagation();
+    if (isPeek) e.stopImmediatePropagation();
     if (!e.repeat || e.code.startsWith('Arrow')) fn();
   }
   window.addEventListener('keydown', keydown, { capture: true, signal });
@@ -572,7 +715,7 @@ export function install(rawCatalog) {
     let item;
     try { item = await resolveOne(id); }
     catch { report('resume-error'); }
-    if (signal.aborted || ticket !== generation || loaded || ui.nav.open) return;
+    if (signal.aborted || ticket !== generation || loaded) return;
     if (!item) { ui.warning('队列中的文件不可用，请打开媒体库检查。'); return; }
     if (state.shuffle) {
       if (remembered) stack.pop();
@@ -610,13 +753,17 @@ export function install(rawCatalog) {
   async function loadLibrary(method='scan',id) {
     if (loading) return;
     const reloading=loaded;
+    const silent = reloading && method === 'link';
     loading = true;
-    ui.loading(true);
+    if (silent) ui.notify('请在弹出的文件窗口中选择媒体文件…');
+    else ui.loading(true);
     try {
-      await pendingRestore;
       if (signal.aborted || (!reloading && !ui.nav.open)) return;
       const raw = bridge ? await bridge[method](id) : rawCatalog;
-      if(raw?.cancelled)return;
+      if(raw?.cancelled) {
+        if (silent) ui.notify('');
+        return;
+      }
       if(!raw && bridge) throw new Error('catalog unavailable');
       if (signal.aborted) return;
       const fresh=resources(raw,bridge);
@@ -645,8 +792,14 @@ export function install(rawCatalog) {
         }
         if (method==='unlink' && active?.id===id && !fresh.index.has(id)) choose(items[0],false);
       }
+      const previousIds = new Set(catalog.index.keys());
       for(const group of fresh.groups)group.items=group.items.map(row=>fresh.index.get(row.id));
       Object.assign(catalog, fresh);
+      const added = method === 'link' ? fresh.items.filter(item => !previousIds.has(item.id)) : [];
+      if (added.length) {
+        shelf.prepend(added.map(i => i.id));
+        for (const item of added) if (!items.includes(item)) items.push(item);
+      }
       if(method==='unlink' && !catalog.index.has(id)) { shelf.forget(id);profiles.delete(id);persist(); }
       ui.counts(raw?.missing||0,raw?.skipped||0,raw?.missingLinks||[]);
       report('library-ready');
@@ -654,7 +807,13 @@ export function install(rawCatalog) {
       refreshList();
       if(reloading){
         rotate();
-        if (saveCollection()) ui.notify('媒体库已更新，共 '+catalog.items.length+' 项。');
+        if (saveCollection()) {
+          ui.notify(added.length
+            ? '已导入 ' + added.length + ' 项并更新媒体库（共 ' + catalog.items.length + ' 项）。'
+            : method === 'link'
+              ? '所选文件已在媒体库中（共 ' + catalog.items.length + ' 项）。'
+              : '媒体库已更新，共 ' + catalog.items.length + ' 项。');
+        }
         return;
       }
       let rows = [];
@@ -675,7 +834,7 @@ export function install(rawCatalog) {
       }
     } finally {
       loading = false;
-      if (!signal.aborted) ui.loading(false);
+      if (!signal.aborted && !silent) ui.loading(false);
     }
   }
   return true;

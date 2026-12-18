@@ -4,14 +4,17 @@
   let lostFocus, transfer, playDenied=false;
   function mainVideo() {
     let best=null, area=0;
-    function scan(doc) {
-      for (const v of doc.querySelectorAll('video')) {
+    function scan(root) {
+      for (const v of root.querySelectorAll('video')) {
         if (!v.videoWidth || v.ended || v.error) continue;
         const r=v.getBoundingClientRect();
         if (r.width*r.height>area) { area=r.width*r.height; best=v; }
       }
-      for (const frame of doc.querySelectorAll('iframe')) {
+      for (const frame of root.querySelectorAll('iframe')) {
         if (frame.contentDocument && frame.clientWidth && frame.clientHeight) scan(frame.contentDocument);
+      }
+      for (const el of root.querySelectorAll('*')) {
+        if (el.shadowRoot) scan(el.shadowRoot);
       }
     }
     scan(document);
@@ -20,7 +23,7 @@
   // Raise the existing player into its document's top layer. Transform and
   // overflow on site wrappers cannot clip it there. Never reparent a video or
   // iframe (which can restart the stream), or fullscreen the user's desktop.
-  let projected=null, layers=[];
+  let projected=null, layers=[], videoOnly=true;
   function project(video) {
     if(projected===video)return;
     for(const restore of layers.reverse())restore();
@@ -82,7 +85,8 @@
       return null;
     }
     const v=mainVideo();
-    project(v);
+    if(op==='focus')videoOnly=value===1;
+    project(videoOnly?v:null);
     if(op==='enter'){
       transfer=v && (!v.paused || (lostFocus?.video===v && performance.now()-lostFocus.time<1800)) ? v : null;
       lostFocus=null;
@@ -105,7 +109,7 @@
         if(Number.isFinite(v.duration))v.currentTime=Math.max(0,Math.min(v.duration,op==='jump'?v.currentTime+value:value));
         break;
     }
-    return {paused:v.paused,muted:v.muted,volume:Math.round(v.volume*100),speed:v.playbackRate,
+    return {paused:v.paused,muted:v.muted,focused:videoOnly,volume:Math.round(v.volume*100),speed:v.playbackRate,
       currentTime:Number.isFinite(v.currentTime)?v.currentTime:0,duration:Number.isFinite(v.duration)?v.duration:0,
       denied:playDenied&&v.paused};
   }

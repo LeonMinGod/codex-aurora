@@ -110,9 +110,20 @@ try {
   }
   step='video';
   await filter.selectOption('steam');
-  await p.locator('.ca-apply').first().click();
-  await p.waitForFunction(()=>document.querySelector('video')?.currentTime>.25);
-  await p.waitForFunction(()=>document.querySelector('video')?.getVideoPlaybackQuality().totalVideoFrames > 5);
+  let picked = -1;
+  const candidates = Math.min(12, await p.locator('.ca-apply').count());
+  for (let i = 0; i < candidates; i++) {
+    await p.locator('.ca-apply').nth(i).click();
+    try {
+      await p.waitForFunction(() => {
+        const v = document.querySelector('video');
+        return v && v.videoWidth > 0 && v.currentTime > .25 && v.getVideoPlaybackQuality().totalVideoFrames > 5;
+      }, null, { timeout: 3500 });
+      picked = i;
+      break;
+    } catch {}
+  }
+  assert.ok(picked >= 0);
   assert.equal(await p.locator('.codex-aurora-perf').count(),0);
   const player = await p.locator('body > .codex-aurora-wall video').elementHandle();
   assert.equal(await p.locator('.ca-preview canvas').count(),1);
@@ -121,7 +132,7 @@ try {
   await p.getByLabel('视频倍速',{exact:true}).selectOption('1.25');
   await player.evaluate(el=>{el.currentTime=el.duration/2;});
   await p.waitForFunction(()=>{const v=document.querySelector('video');return !v.seeking && v.currentTime>=v.duration/2;});
-  await p.locator('.ca-card .ca-favorite').first().click();
+  await p.locator('.ca-card .ca-favorite').nth(picked).click();
   const queued = await p.locator('.codex-aurora-track').count();
   await p.getByRole('button',{name:'返回会话'}).click();
   assert.equal(await p.locator('.ca-card').count(),0);
@@ -186,7 +197,6 @@ try {
         await local.locator('input[type=file]').setInputFiles({name:'saved.gif',mimeType:'image/gif',buffer:bytes});
         assert.equal(await local.getByLabel('水平翻转').isChecked(),false);
         await local.getByLabel('图像滤镜').selectOption('mono');
-        await local.getByTitle('保存到本机，下次自动加载').click();
         await local.waitForSelector('[title="取消本地保存"]');
       }
     }

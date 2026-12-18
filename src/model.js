@@ -2,9 +2,10 @@ export const layouts = {
   auto: '自动', cover: '铺满', contain: '完整显示', double: '同步双屏', triple: '同步三屏', wings: '柔光侧翼', tile: '横向平铺'
 };
 export const intervals = { 0: '手动切换', 30: '30 秒', 60: '1 分钟', 120:'2 分钟', 300: '5 分钟', 600:'10 分钟', 900: '15 分钟', 1800:'30 分钟', 3600: '1 小时' };
+export const BROWSE_IMAGE_SECONDS = 10;
 export const defaults = {
   enabled: true, layout: 'auto', shade: 58, blur: 0, glass: true,
-  interval: 0, shuffle: false, volume: 35, muted:false, speed: 1, pauseOnBlur: false, pauseHidden:true, reduceMotion:true, smooth: true,
+  interval: 0, groupInterval: 30, shuffle: false, browse: false, volume: 35, muted:false, speed: 1, pauseOnBlur: false, pauseHidden:true, reduceMotion:true, smooth: true,
   economy:false, align:50, resume:true, flip:false, filter:'original'
 };
 export const filters = { original:'原图', mono:'黑白', warm:'暖调', cool:'冷调', vivid:'鲜艳' };
@@ -15,7 +16,7 @@ export const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
 export function preferences(value) {
   const output = { ...defaults };
   if (!value || typeof value !== 'object') return output;
-  for (const key of ['enabled', 'glass', 'flip', 'shuffle', 'pauseOnBlur', 'smooth','muted','pauseHidden','reduceMotion','economy','resume']) {
+  for (const key of ['enabled', 'glass', 'flip', 'shuffle', 'browse', 'pauseOnBlur', 'smooth','muted','pauseHidden','reduceMotion','economy','resume']) {
     if (typeof value[key] === 'boolean') output[key] = value[key];
   }
   for (const [key, max] of [['shade', 95], ['blur', 32], ['volume', 100], ['align',100]]) {
@@ -23,10 +24,15 @@ export function preferences(value) {
   }
   if (typeof value.layout === 'string' && Object.hasOwn(layouts, value.layout)) output.layout = value.layout;
   if (Number.isInteger(value.interval) && Object.hasOwn(intervals, value.interval)) output.interval = value.interval;
+  if (output.interval) output.groupInterval = output.interval;
+  else if (Number.isInteger(value.groupInterval) && value.groupInterval>0 && Object.hasOwn(intervals,value.groupInterval))
+    output.groupInterval = value.groupInterval;
   if (typeof value.filter==='string' && Object.hasOwn(filters,value.filter)) output.filter=value.filter;
   if (speeds.includes(value.speed)) output.speed = value.speed;
   return output;
 }
+
+export const isStill = item => item?.kind==='image' && !/\.gif$/i.test(item.file.name);
 
 export function mediaKind(file) {
   if (!file?.size) return null;

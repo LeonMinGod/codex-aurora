@@ -9,7 +9,7 @@ export function resources(raw, bridge) {
     index.set(row.id, {
       id:row.id, kind:row.kind, stream:bridge ? true : row.stream, poster:bridge ? !!row.poster : valid(row.poster) ? row.poster : '',
       open:bridge ? signal=>bridge.file(row.id,signal) : null,
-      file:{name:String(row.name), size:row.size}, source:row.source, original:row.original, linked:row.linked || row.source==='Linked'
+      file:{name:String(row.name), size:row.size}, modified:Number(row.modified)||0, source:row.source, original:row.original, linked:row.linked || row.source==='Linked'
     });
   }
   const items = [...index.values()].sort((a,b) => Number(b.id===raw.current)-Number(a.id===raw.current));
@@ -91,7 +91,7 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
     remove.replaceChildren(icon('trash'),'删除列表');
   }
   const star=button('heart','置顶播放列表',()=>actions.manageGroup(group.value.slice(5),'','star'));
-  const rename=button('save','重命名播放列表',()=>{
+  const rename=button('edit','重命名播放列表',()=>{
     renameBox.hidden=false;renameBox.value=group.value.slice(5);renameBox.focus();renameBox.select();
   },'重命名');
   const replace=button('save','用队列更新当前列表',()=>actions.manageGroup(group.value.slice(5),'','replace'),'保存当前列表');
@@ -104,12 +104,43 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
   };
   renameBox.onblur=()=>renameBox.hidden=true;
   const clearRecent=button('trash','清空最近播放',actions.clearRecent,'清空最近');
+  const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+  const sortModes = {
+    default: '默认排序',
+    newest: '时间：最新优先',
+    oldest: '时间：最早优先',
+    'name-asc': '名称：A → Z',
+    'name-desc': '名称：Z → A',
+    'size-desc': '体积：从大到小',
+    'size-asc': '体积：从小到大',
+    'video-first': '类型：视频优先',
+    'image-first': '类型：图片优先',
+    random: '随机排序'
+  };
+  let shuffleRank = new Map();
+  function rollShuffle(pool) {
+    shuffleRank = new Map();
+    for (const item of pool) shuffleRank.set(item.id, Math.random());
+  }
+  const sortControl = select('排序方式', sortModes, value => {
+    if (value !== 'default') sorting = false;
+    if (value === 'random') rollShuffle(local.concat(catalog.items));
+    actions.setSort?.(value);
+    refresh(true);
+  });
+  sortControl.classList.add('ca-sort');
+  sortControl.title = '选择媒体库排序方式';
+  if (Object.hasOwn(sortModes, shelf.sort)) sortControl.value = shelf.sort;
   let sorting=false;
   const sort=button('grip','调整媒体顺序',()=>{
     sorting=!sorting;
     refresh(false);
-  },'排序');
-  meta.append(counter,stat,sort,clearRecent,star,replace,rename,renameBox,remove);
+  },'手动微调');
+  const reshuffle=button('refresh','重新随机排序',()=>{
+    rollShuffle(local.concat(catalog.items));
+    refresh(true);
+  },'换一批');
+  meta.append(counter,stat,sort,reshuffle,clearRecent,star,replace,rename,renameBox,remove);
   const grid = el('div','ca-grid');
   const pagination = el('div','ca-pager');
   const prev = button('prev','上一页',()=>goTo(page-1));
@@ -117,10 +148,43 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
   const next = button('next','下一页',()=>goTo(page+1));
   pagination.append(prev,pageText,next);
   root.append(tabs,bar,meta,grid,pagination);
-  const busy=el('div','ca-empty','正在读取本机媒体库…');
+  const busy=el('div','ca-empty ca-library-loading');
+  busy.append(el('span','ca-spinner'),el('span','','正在加载媒体库…'));
   busy.setAttribute('role','status');
   busy.hidden=true;
   root.append(busy);
+  // Our own context menu replaces Chromium's "Copy image / Save image as".
+  const menu=el('div','ca-menu');
+  menu.setAttribute('role','menu');
+  menu.hidden=true;
+  root.append(menu);
+  const closeMenu=()=>{menu.hidden=true;menu.replaceChildren();};
+  function openMenu(e,item){
+    e.preventDefault();
+    const entry=(glyph,text,fn,disabled=false)=>{
+      const b=button(glyph,text,()=>{closeMenu();fn();},text);
+      b.setAttribute('role','menuitem');
+      b.disabled=disabled;
+      return b;
+    };
+    const inQueue=queued.includes(item);
+    menu.replaceChildren(
+      // Imports have no file on disk the launcher can point to.
+      entry('folder','打开所在文件夹',()=>actions.reveal(item),!item.open || !actions.reveal),
+      entry(inQueue?'check':'add',inQueue?'移出播放队列':'加入播放队列',()=>inQueue?actions.remove(item):actions.enqueue(item)),
+      entry('heart',pinned.has(item.id)?'取消收藏':'收藏壁纸',()=>actions.favorite(item)));
+    menu.hidden=false;
+    const box=root.getBoundingClientRect();
+    const x=Math.min(e.clientX-box.left+root.scrollLeft,root.scrollLeft+root.clientWidth-menu.offsetWidth-4);
+    const y=Math.min(e.clientY-box.top+root.scrollTop,root.scrollTop+root.clientHeight-menu.offsetHeight-4);
+    menu.style.left=Math.max(0,x)+'px';
+    menu.style.top=Math.max(0,y)+'px';
+    menu.querySelector('button:not(:disabled)')?.focus({preventScroll:true});
+  }
+  root.addEventListener('pointerdown',e=>{if(!menu.hidden && !menu.contains(e.target))closeMenu();});
+  root.addEventListener('scroll',closeMenu,true);
+  menu.addEventListener('keydown',e=>{if(e.key==='Escape'){e.stopPropagation();closeMenu();}});
+  menu.addEventListener('focusout',e=>{if(!menu.contains(e.relatedTarget))closeMenu();});
   const batch = 12; // Transport limit, independent of the number of tiles on screen.
   // Keep the requested item as the anchor across successive resize events.
   let pageSize=1, anchor=0;
@@ -219,32 +283,44 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
   }
   // A linked video may have no poster at all. Decode one frame at a time, only
   // while its page is visible. Regular AGY and Steam covers remain file-backed.
+  function waitProbe(probe,event,signal,ms){
+    return new Promise((resolve,reject)=>{
+      const end=err=>{
+        signal.removeEventListener('abort',cancel);
+        clearTimeout(timer);
+        probe['on'+event]=probe.onerror=null;
+        err?reject(err):resolve();
+      };
+      const cancel=()=>end(new Error('cancelled'));
+      const timer=setTimeout(cancel,ms);
+      signal.addEventListener('abort',cancel,{once:true});
+      probe['on'+event]=()=>end();
+      probe.onerror=cancel;
+    });
+  }
   async function missingPreviews(visible,controller){
     const signal=controller.signal;
     for(const item of visible){
       if(signal.aborted)return;
       if(!needsFrame(item))continue;
       const probe=document.createElement('video');
-      probe.muted=true;
+      probe.muted=probe.playsInline=true;
+      probe.preload='auto';
       let url;
       try{
         const file=item.open ? await item.open(signal) : item.file;
         if(signal.aborted)return;
-        await new Promise((resolve,reject)=>{
-          const end=err=>{
-            signal.removeEventListener('abort',cancel);
-            clearTimeout(timer);
-            probe.onloadeddata=probe.onerror=null;
-            err?reject(err):resolve();
-          };
-          const cancel=()=>end(new Error('cancelled'));
-          const timer=setTimeout(cancel,6000);
-          signal.addEventListener('abort',cancel,{once:true});
-          probe.onloadeddata=()=>end();
-          probe.onerror=cancel;
-          probe.src=url=URL.createObjectURL(file);
-        });
-        if(!signal.aborted)sample(item,probe);
+        const loaded=waitProbe(probe,'loadeddata',signal,15000);
+        probe.src=url=URL.createObjectURL(file);
+        await loaded;
+        if (!probe.videoWidth || !probe.videoHeight) throw new Error('no video track');
+        if(!signal.aborted && !sample(item,probe)){
+          const target=Number.isFinite(probe.duration) && probe.duration>0.05 ? Math.min(0.1,probe.duration/4) : 0.05;
+          const seeked=waitProbe(probe,'seeked',signal,4000);
+          probe.currentTime=target;
+          await seeked;
+          if(!signal.aborted && !sample(item,probe)) throw new Error('empty frame');
+        }
       }catch{
         const tile=grid.children[displayed.indexOf(item)]?.querySelector('.ca-tile');
         if(!signal.aborted && tile)tile.dataset.missing='封面不可用';
@@ -309,7 +385,9 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
     star.hidden=replace.hidden=rename.hidden=remove.hidden=!group.value.startsWith('mine-');
     star.setAttribute('aria-pressed',String(shelf.starred.has(group.value.slice(5))));
     clearRecent.hidden = section!=='recent' || !shelf.recent.length;
-    sort.hidden = section!=='all' || group.value!=='all' || !!find.value.trim() || rows.length<2;
+    const sortMode = sortControl.value;
+    sort.hidden = sortMode!=='default' || section!=='all' || group.value!=='all' || !!find.value.trim() || rows.length<2;
+    reshuffle.hidden = sortMode!=='random' || rows.length<2;
     if (sort.hidden) sorting=false;
     sort.setAttribute('aria-pressed',String(sorting));
     grid.toggleAttribute('data-sort',sorting);
@@ -355,6 +433,7 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
       const heart=button('heart','收藏壁纸',()=>actions.favorite(item));
       heart.classList.add('ca-favorite');
       card.append(apply,plus,heart);
+      card.addEventListener('contextmenu',e=>openMenu(e,item));
       const moves=el('div','ca-moves');
       for(const [delta,label,glyph] of [[-1,'向前移动','prev'],[1,'向后移动','next']]){
         const move=button(glyph,label,()=>{
@@ -444,27 +523,58 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
     if(['video','image'].includes(filter)) pool=pool.filter(x=>x.kind===filter);
     const term=find.value.trim().toLocaleLowerCase();
     rows=pool.filter(x=>x.file.name.toLocaleLowerCase().includes(term) || x.original?.toLocaleLowerCase().includes(term));
+    const sortMode = sortControl.value;
+    if (sortMode !== 'default' && rows.length > 1) {
+      const itemTime = x => x.modified || x.file?.lastModified || x.order || 0;
+      const itemSize = x => Number(x.file?.size) || 0;
+      const byName = (a, b) => collator.compare(a.file.name, b.file.name);
+      if (sortMode === 'random') {
+        for (const item of rows) if (!shuffleRank.has(item.id)) shuffleRank.set(item.id, Math.random());
+      }
+      const comparators = {
+        newest: (a, b) => (itemTime(b) - itemTime(a)) || byName(a, b),
+        oldest: (a, b) => (itemTime(a) - itemTime(b)) || byName(a, b),
+        'name-asc': byName,
+        'name-desc': (a, b) => byName(b, a),
+        'size-desc': (a, b) => (itemSize(b) - itemSize(a)) || byName(a, b),
+        'size-asc': (a, b) => (itemSize(a) - itemSize(b)) || byName(a, b),
+        'video-first': (a, b) => (Number(b.kind === 'video') - Number(a.kind === 'video')) || (itemTime(b) - itemTime(a)) || byName(a, b),
+        'image-first': (a, b) => (Number(b.kind === 'image') - Number(a.kind === 'image')) || (itemTime(b) - itemTime(a)) || byName(a, b),
+        random: (a, b) => (shuffleRank.get(a.id) ?? 0) - (shuffleRank.get(b.id) ?? 0)
+      };
+      if (comparators[sortMode]) rows.sort(comparators[sortMode]);
+    }
     if (reset) anchor=0;
     paint();
   }
   find.addEventListener('input',refresh);
+  function hasPixels(ctx,w,h){
+    try{
+      const data=ctx.getImageData(0,0,w,h).data;
+      for(let i=3;i<data.length;i+=4)if(data[i]>0)return true;
+      return false;
+    }catch{return true;}
+  }
   function sample(item, video) {
-      if (samples.has(item) || !video.videoWidth || (item!==selected && !local.includes(item) && !catalog.index.has(item.id))) return;
+      if (samples.has(item)) return true;
+      if (!video.videoWidth || (item!==selected && !local.includes(item) && !catalog.index.has(item.id))) return false;
       const thumb=el('canvas','ca-thumbnail');
       thumb.width=320;
       thumb.height=195;
       const ctx=thumb.getContext('2d');
-      if (!ctx) return;
+      if (!ctx) return false;
       const crop=coverCrop(video.videoWidth,video.videoHeight,thumb.width,thumb.height);
       ctx.drawImage(video,...crop,0,0,thumb.width,thumb.height);
+      if (!hasPixels(ctx,thumb.width,thumb.height)) return false;
       if (samples.size >= 32) samples.delete(samples.keys().next().value);
       samples.set(item,thumb);
       copyFrame(item);
       const i=displayed.indexOf(item);
       if (i !== -1) grid.children[i].querySelector('.ca-kind').before(thumb);
+      return true;
   }
   return {
-    root, groups, tabs,
+    root, groups, tabs, sortControl,
     loading(on) {
       busy.hidden=!on;
       grid.hidden=pagination.hidden=on;
@@ -472,7 +582,7 @@ export function gallery(catalog, actions, shelf, {el,button,select,icon}) {
       root.setAttribute('aria-busy',String(on));
     },
     sample,covers,
-    visible(value) { open=value; if (open) { resize.observe(grid); paint(); } else { resize.disconnect(); disarm(); clear();clearStrip(); } },
+    visible(value) { open=value; if (open) { resize.observe(grid); paint(); } else { resize.disconnect(); disarm(); clear();clearStrip();closeMenu(); } },
     update(imported, queue, current) {
       local=[...imported]; queued=queue; selected=current;
       for (const item of samples.keys()) if (!local.includes(item) && !catalog.index.has(item.id)) samples.delete(item);

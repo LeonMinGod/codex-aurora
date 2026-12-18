@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net.WebSockets;
+using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -10,8 +11,7 @@ using System.Web.Script.Serialization;
 
 namespace CodexAurora {
     internal static class Diagnostics {
-        internal static readonly string Folder = Path.Combine(Environment.GetFolderPath(
-            Environment.SpecialFolder.LocalApplicationData), "Codex Aurora");
+        internal static string Folder { get { return DataStore.Folder; } }
         static readonly object Gate = new object();
         internal static bool Unavailable { get; private set; }
 
@@ -37,11 +37,15 @@ namespace CodexAurora {
     // The index belongs to the launched window, so a reconnect can resume outstanding jobs.
     internal sealed class MediaSource {
         MediaCatalog catalog;
-        readonly string linkPath;
-        internal MediaSource(string linkPath = null) { this.linkPath = linkPath ?? MediaCatalog.DefaultLinks; }
+        readonly string customLinkPath;
+        internal MediaSource(string linkPath = null) { customLinkPath = linkPath; }
+        string ActiveLinks { get { return customLinkPath ?? MediaCatalog.DefaultLinks; } }
+        string ActiveFolder {
+            get { return customLinkPath == null ? DataStore.Folder : (Path.GetDirectoryName(customLinkPath) ?? DataStore.Folder); }
+        }
         internal object Scan(string id = null) {
             if (id != null && !System.Text.RegularExpressions.Regex.IsMatch(id, "^lib-[a-fA-F0-9]{32}$")) return null;
-            var result = MediaCatalog.Discover(id, linkPath);
+            var result = MediaCatalog.Discover(id, ActiveLinks);
             if (id == null || catalog == null) catalog = result;
             else if (result.Items.Count == 1 && !catalog.Items.Any(i=>i.Id==id)) catalog.Items.Add(result.Items[0]);
             return new {
@@ -49,41 +53,215 @@ namespace CodexAurora {
                 missingLinks = result.MissingLinks.Select(p => new { id = p.Key, name = p.Value }).ToArray(),
                 rows = result.Items.Select(m => new {
                     id = m.Id, name = m.Name, kind = m.Kind, source = m.Source,
-                    size = m.Bytes, poster = m.Poster != null, linked = m.Linked,
+                    size = m.Bytes, modified = m.Modified, poster = m.Poster != null, linked = m.Linked,
                     original = m.Managed ? null : Path.GetFileName(m.FilePath)
                 }).ToArray()
             };
         }
 
-        internal object Link(string remove, CancellationToken token) {
+        delegate bool EnumThreadProc(IntPtr hwnd, IntPtr lParam);
+        [StructLayout(LayoutKind.Sequential)] struct WinRect { public int Left, Top, Right, Bottom; }
+        [DllImport("kernel32.dll")] static extern uint GetCurrentThreadId();
+        [DllImport("user32.dll")] static extern bool EnumThreadWindows(uint threadId, EnumThreadProc callback, IntPtr lParam);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr h, StringBuilder text, int max);
+        [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr h);
+        [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int cx, int cy, uint flags);
+        [DllImport("user32.dll")] static extern bool BringWindowToTop(IntPtr h);
+        [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+        [DllImport("user32.dll")] static extern bool PostMessage(IntPtr h, uint msg, IntPtr w, IntPtr l);
+        [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr h, out WinRect rect);
+
+        static IntPtr FindDialog(uint threadId, IntPtr ignoreHwnd) {
+            IntPtr found = IntPtr.Zero;
+            if (threadId == 0) return found;
+            var cls = new StringBuilder(32);
+            EnumThreadWindows(threadId, (h, _) => {
+                if (h == ignoreHwnd || !IsWindowVisible(h)) return true;
+                cls.Length = 0;
+                if (GetClassName(h, cls, cls.Capacity) > 0 && cls.ToString() == "#32770") {
+                    found = h;
+                    return false;
+                }
+                return true;
+            }, IntPtr.Zero);
+            return found;
+        }
+
+        static bool RunTopMostPicker(Func<System.Windows.Forms.Form, bool> runDialog, Func<IntPtr> ownerWindow,
+                int dialogWidth, int dialogHeight, CancellationToken token) {
+            bool hasPos = false;
+            int anchorX = 0, anchorY = 0;
+            if (ownerWindow != null) {
+                IntPtr hwnd = ownerWindow();
+                WinRect rect;
+                if (hwnd != IntPtr.Zero && GetWindowRect(hwnd, out rect) && rect.Right > rect.Left && rect.Bottom > rect.Top) {
+                    hasPos = true;
+                    anchorX = rect.Left + Math.Max(40, (rect.Right - rect.Left - dialogWidth) / 2);
+                    anchorY = rect.Top + Math.Max(40, (rect.Bottom - rect.Top - dialogHeight) / 2);
+                }
+            }
+            bool accepted = false;
+            int pickerThreadId = 0;
+            IntPtr hostHwnd = IntPtr.Zero;
+            var picker = new Thread(() => {
+                Volatile.Write(ref pickerThreadId, unchecked((int)GetCurrentThreadId()));
+                try {
+                    using (var host = new System.Windows.Forms.Form()) {
+                        host.TopMost = true;
+                        host.ShowInTaskbar = false;
+                        host.FormBorderStyle = System.Windows.Forms.FormBorderStyle.None;
+                        host.Opacity = 0;
+                        host.Width = 1;
+                        host.Height = 1;
+                        if (hasPos) {
+                            host.StartPosition = System.Windows.Forms.FormStartPosition.Manual;
+                            host.Left = anchorX;
+                            host.Top = anchorY;
+                        } else {
+                            host.StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen;
+                        }
+                        host.Show();
+                        Interlocked.Exchange(ref hostHwnd, host.Handle);
+                        accepted = runDialog(host);
+                    }
+                } catch { }
+            });
+            picker.IsBackground = true;
+            picker.SetApartmentState(ApartmentState.STA);
+            picker.Start();
+            IntPtr dlg = IntPtr.Zero;
+            while (!picker.Join(40)) {
+                if (dlg == IntPtr.Zero) {
+                    uint tid = unchecked((uint)Volatile.Read(ref pickerThreadId));
+                    IntPtr ignore = Interlocked.CompareExchange(ref hostHwnd, IntPtr.Zero, IntPtr.Zero);
+                    dlg = FindDialog(tid, ignore);
+                    if (dlg != IntPtr.Zero) {
+                        SetWindowPos(dlg, new IntPtr(-1), 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0040);
+                        BringWindowToTop(dlg);
+                        SetForegroundWindow(dlg);
+                    }
+                }
+                if (token.IsCancellationRequested) {
+                    if (dlg != IntPtr.Zero) PostMessage(dlg, 0x0010, IntPtr.Zero, IntPtr.Zero);
+                    picker.Join(500);
+                    token.ThrowIfCancellationRequested();
+                }
+            }
+            return accepted && !token.IsCancellationRequested;
+        }
+
+        internal object Link(string remove, CancellationToken token, Func<IntPtr> ownerWindow = null) {
             if (catalog == null) return null;
             try {
                 if (remove == null) {
+                    Diagnostics.Write("link-open");
                     string[] selected = null;
-                    var picker = new Thread(() => {
-                        try {
-                            using (var dialog = new System.Windows.Forms.OpenFileDialog()) {
-                                dialog.Title = "关联壁纸原文件";
-                                dialog.Multiselect = true;
-                                dialog.RestoreDirectory = true;
-                                dialog.Filter = "媒体文件|*.mp4;*.webm;*.mov;*.mkv;*.jpg;*.jpeg;*.gif;*.png;*.avif;*.webp";
-                                if (dialog.ShowDialog() == System.Windows.Forms.DialogResult.OK) selected = dialog.FileNames;
+                    bool ok = RunTopMostPicker(host => {
+                        using (var dialog = new System.Windows.Forms.OpenFileDialog()) {
+                            dialog.Title = "导入或关联壁纸原文件";
+                            dialog.Multiselect = true;
+                            dialog.RestoreDirectory = true;
+                            dialog.Filter = "媒体文件|*.mp4;*.webm;*.mov;*.mkv;*.jpg;*.jpeg;*.gif;*.png;*.avif;*.webp";
+                            if (dialog.ShowDialog(host) == System.Windows.Forms.DialogResult.OK) {
+                                selected = dialog.FileNames;
+                                return true;
                             }
-                        } catch { }
-                    });
-                    picker.IsBackground=true;
-                    picker.SetApartmentState(ApartmentState.STA);
-                    picker.Start();
-                    while (!picker.Join(150)) token.ThrowIfCancellationRequested();
-                    if (selected == null || token.IsCancellationRequested) return new { cancelled=true };
-                    MediaCatalog.UpdateLinks(linkPath, selected,null);
+                            return false;
+                        }
+                    }, ownerWindow, 820, 540, token);
+                    if (!ok || selected == null) {
+                        Diagnostics.Write("link-cancel");
+                        return new { cancelled = true };
+                    }
+                    MediaCatalog.UpdateLinks(ActiveLinks, selected, null);
+                    Diagnostics.Write("link-done");
                 } else {
                     if (!catalog.MissingLinks.ContainsKey(remove) && !catalog.Items.Any(m=>m.Id==remove && m.Linked)) return null;
-                    MediaCatalog.UpdateLinks(linkPath, new string[0],remove);
+                    MediaCatalog.UpdateLinks(ActiveLinks, new string[0], remove);
                 }
                 return Scan();
             } catch (IOException) { return null; }
               catch (UnauthorizedAccessException) { return null; }
+        }
+
+        internal async Task<object> Storage(string op, CancellationToken token, Func<IntPtr> ownerWindow = null, Func<Task> stopGuest = null) {
+            string mode = string.IsNullOrWhiteSpace(op) ? "get" : op;
+            if (mode == "get") {
+                return new {
+                    ok = true,
+                    folder = ActiveFolder,
+                    isDefault = customLinkPath == null ? DataStore.IsDefault : DataStore.SamePath(ActiveFolder, DataStore.DefaultFolder),
+                    defaultFolder = DataStore.DefaultFolder,
+                    locked = customLinkPath != null
+                };
+            }
+            if (mode == "open") {
+                try {
+                    string folder = ActiveFolder;
+                    Directory.CreateDirectory(folder);
+                    System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "\"" + folder + "\"") { UseShellExecute = false });
+                    Diagnostics.Write("storage-open");
+                    return new {
+                        ok = true,
+                        opened = true,
+                        folder = folder,
+                        isDefault = customLinkPath == null ? DataStore.IsDefault : DataStore.SamePath(folder, DataStore.DefaultFolder),
+                        defaultFolder = DataStore.DefaultFolder
+                    };
+                } catch (Exception ex) {
+                    return new { ok = false, folder = ActiveFolder, isDefault = DataStore.IsDefault, defaultFolder = DataStore.DefaultFolder, error = ex.Message };
+                }
+            }
+            if (customLinkPath != null) {
+                return new { ok = false, folder = ActiveFolder, isDefault = false, defaultFolder = DataStore.DefaultFolder, error = "locked" };
+            }
+            if (mode != "pick" && mode != "reset") {
+                return new { ok = false, folder = DataStore.Folder, isDefault = DataStore.IsDefault, defaultFolder = DataStore.DefaultFolder, error = "unknown-op" };
+            }
+            string candidate = DataStore.DefaultFolder;
+            bool isReset = mode == "reset";
+            if (!isReset) {
+                Diagnostics.Write("storage-pick-open");
+                string currentFolder = DataStore.Folder;
+                string chosen = null;
+                bool picked = RunTopMostPicker(host => {
+                    using (var dialog = new System.Windows.Forms.FolderBrowserDialog()) {
+                        dialog.Description = "选择 Codex Aurora 数据与缓存目录（建议放在 D 盘或非系统盘）";
+                        dialog.ShowNewFolderButton = true;
+                        if (Directory.Exists(currentFolder)) dialog.SelectedPath = currentFolder;
+                        if (dialog.ShowDialog(host) == System.Windows.Forms.DialogResult.OK &&
+                            !string.IsNullOrWhiteSpace(dialog.SelectedPath)) {
+                            chosen = dialog.SelectedPath;
+                            return true;
+                        }
+                        return false;
+                    }
+                }, ownerWindow, 520, 480, token);
+                if (!picked || chosen == null) {
+                    Diagnostics.Write("storage-cancel");
+                    return new { ok = true, cancelled = true, folder = DataStore.Folder, isDefault = DataStore.IsDefault, defaultFolder = DataStore.DefaultFolder };
+                }
+                candidate = DataStore.NormalizeCandidate(chosen);
+                if (candidate == null) {
+                    Diagnostics.Write("storage-error");
+                    return new { ok = false, folder = DataStore.Folder, isDefault = DataStore.IsDefault, defaultFolder = DataStore.DefaultFolder, error = "invalid-path" };
+                }
+            }
+            if (!DataStore.SamePath(DataStore.Folder, candidate) && stopGuest != null) {
+                await stopGuest();
+            }
+            var switched = DataStore.SwitchTo(candidate, isReset);
+            Diagnostics.Write(switched.ok ? (switched.changed ? "storage-switch" : "storage-same") : "storage-error");
+            return new {
+                ok = switched.ok,
+                changed = switched.changed,
+                folder = switched.folder,
+                isDefault = switched.isDefault,
+                defaultFolder = DataStore.DefaultFolder,
+                links = switched.links,
+                webProfile = switched.webProfile,
+                error = switched.error
+            };
         }
 
         internal string Resolve(string id, bool poster) {
@@ -93,6 +271,18 @@ namespace CodexAurora {
             string path = poster ? item.Poster : item.FilePath;
             string type = path == null ? null : MediaCatalog.ContentType(path);
             return type != null && type.StartsWith((poster ? "image" : item.Kind) + "/", StringComparison.Ordinal) ? path : null;
+        }
+
+        // Only catalog IDs come from the page. The path stays in the launcher.
+        internal object Reveal(string id) {
+            string path = Resolve(id, false);
+            if (path == null || !File.Exists(path)) {
+                Diagnostics.Write("reveal-missing");
+                return new { revealed = false };
+            }
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("explorer.exe", "/select,\"" + path + "\"") { UseShellExecute = false });
+            Diagnostics.Write("reveal");
+            return new { revealed = true };
         }
     }
 
@@ -188,11 +378,13 @@ namespace CodexAurora {
 
         readonly Func<bool> windowHidden;
         readonly IWebGuest guest;
-        internal MediaBridge(ClientWebSocket socket, MediaSource library, Func<bool> windowHidden = null, IWebGuest guest = null) {
+        readonly Func<IntPtr> ownerWindow;
+        internal MediaBridge(ClientWebSocket socket, MediaSource library, Func<bool> windowHidden = null, IWebGuest guest = null, Func<IntPtr> ownerWindow = null) {
             this.guest = guest;
             this.socket = socket;
             this.library = library;
             this.windowHidden = windowHidden;
+            this.ownerWindow = ownerWindow;
         }
         public void Dispose() {
             if (guest != null) guest.Dispose();
@@ -235,9 +427,9 @@ namespace CodexAurora {
             return (Dictionary<string,object>)result["result"];
         }
 
-        internal async Task Install(bool remove, string source, CancellationToken token) {
+        internal async Task Install(bool remove, string source, CancellationToken token, bool force = false) {
             string body = remove ? Instance + "?.destroy();return !" + Instance + ";" :
-                source + "\nreturn Aurora.install('desktop');";
+                (force ? Instance + "?.destroy();\n" : "") + source + "\nreturn Aurora.install('desktop');";
             object ok;
             if (!(await Evaluate(body, true, token)).TryGetValue("value", out ok) || !Equals(ok, true))
                 throw new IOException("等待主窗口就绪。");
@@ -276,6 +468,12 @@ namespace CodexAurora {
             return ids;
         }
 
+        async Task StopGuestAsync(CancellationToken token) {
+            if (guest == null) return;
+            await guest.Request(new GuestRequest { op = "stop" });
+            await Task.Delay(250, token);
+        }
+
         internal async Task Pump(CancellationToken token) {
             while (true) {
                 token.ThrowIfCancellationRequested();
@@ -294,8 +492,13 @@ namespace CodexAurora {
                     data = library.Scan();
                 }
                 else if (job.kind=="resume" && job.ids!=null && job.ids.Length==1 && job.ids[0]!=null) data=library.Scan(job.ids[0]);
-                else if (job.kind=="link") data=library.Link(null, token);
+                else if (job.kind=="link") data=library.Link(null, token, ownerWindow);
                 else if (job.kind=="unlink" && job.ids!=null && job.ids.Length==1 && job.ids[0]!=null) data=library.Link(job.ids[0], token);
+                else if (job.kind=="reveal" && job.ids!=null && job.ids.Length==1 && job.ids[0]!=null) data=library.Reveal(job.ids[0]);
+                else if (job.kind=="storage") {
+                    string op = job.ids != null && job.ids.Length >= 1 && job.ids[0] != null ? job.ids[0] : "get";
+                    data = await library.Storage(op, token, ownerWindow, () => StopGuestAsync(token));
+                }
                 else if (job.kind=="guest" && guest!=null && job.guest!=null) data=await guest.Request(job.guest);
                 else data = await Files(job, token);
                 await Evaluate("return " + Service + "?.finish(" + job.seq + "," + json.Serialize(data) + ");", true, token);

@@ -15,7 +15,7 @@ export function desktopBridge(signal, visibility) {
         job.clean();
         job.reject(new Error('cancelled'));
       };
-      job.timeout=setTimeout(stop,kind==='link' ? 300000 : 25000);
+      job.timeout=setTimeout(stop,kind==='link'||kind==='storage' ? 300000 : 25000);
       cancel?.addEventListener('abort',stop,{once:true});
       job.clean=()=>{
         clearTimeout(job.timeout);
@@ -90,6 +90,8 @@ export function desktopBridge(signal, visibility) {
     resume:id=>send('resume',[id]),
     link:()=>send('link'),
     unlink:id=>send('unlink',[id]),
+    reveal:id=>send('reveal',[id]),
+    storage:(op='get')=>send('storage',[op]),
     posters:(ids,cancel)=>send('posters',ids,cancel),
     async file(id,cancel) {
       const files=await send('media',[id],cancel);

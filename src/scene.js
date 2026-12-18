@@ -5,7 +5,7 @@ const ACTIVE = 'data-codex-aurora';
 export const PEEK = 'data-codex-aurora-peek';
 
 // Only the current item owns an object URL. One decoder feeds all the panels.
-export function createScene({ changed, failed, blocked, samplePoster, report }) {
+export function createScene({ changed, failed, blocked, ended, samplePoster, report }) {
   const layer = document.createElement('div');
   layer.className = 'codex-aurora-wall';
   layer.setAttribute('aria-hidden', 'true');
@@ -28,13 +28,32 @@ export function createScene({ changed, failed, blocked, samplePoster, report }) 
   function paintPreview() {
     if (!dock || !ready) return;
     if (item.kind==='video' && media.readyState<2) return;
+    const tiled = !canvas.isConnected && panels > 1;
     const src=still || (canvas.isConnected ? canvas : media);
     const w=src.videoWidth || src.naturalWidth || src.width;
     const h=src.videoHeight || src.naturalHeight || src.height;
     if (!w || !h) return;
+    mirror.clearRect(0,0,monitor.width,monitor.height);
+    if (tiled) {
+      const slotW = monitor.width / panels;
+      const crop = coverCrop(w, h, slotW, monitor.height);
+      crop[1] = (h - crop[3]) * config.align / 100;
+      for (let i = 0; i < panels; i++) {
+        const x = Math.round(slotW * i);
+        mirror.drawImage(src, ...crop, x, 0, Math.round(slotW * (i + 1)) - x, monitor.height);
+      }
+      return;
+    }
+    if (config.layout === 'wings') {
+      mirror.save();
+      mirror.filter = 'blur(10px)';
+      mirror.globalAlpha = 0.8;
+      const bgScale = Math.max(monitor.width / w, monitor.height / h) * 1.12;
+      mirror.drawImage(src, (monitor.width - w * bgScale) / 2, (monitor.height - h * bgScale) / 2, w * bgScale, h * bgScale);
+      mirror.restore();
+    }
     const fit=config.layout==='contain' || config.layout==='wings';
     const k=(fit ? Math.min : Math.max)(monitor.width/w,monitor.height/h);
-    mirror.clearRect(0,0,monitor.width,monitor.height);
     mirror.drawImage(src,(monitor.width-w*k)/2,(monitor.height-h*k)*(fit ? .5 :config.align/100),w*k,h*k);
   }
   function stopPreview(){
@@ -45,10 +64,11 @@ export function createScene({ changed, failed, blocked, samplePoster, report }) 
   function place() {
     if (!layer.isConnected) document.body.prepend(layer);
     stopPreview();
-    if (dock) dock.hidden = true;
+    if (dock) { dock.hidden = true; dock.style.removeProperty('--codex-aurora-shade'); }
     dock=config.dock?.isConnected ? config.dock : null;
     if (!dock) { monitor.remove(); return; }
     dock.hidden=false;
+    dock.style.setProperty('--codex-aurora-shade', config.shade + '%');
     dock.replaceChildren(monitor);
     paintPreview();
     if(item.kind==='video'){
@@ -150,6 +170,7 @@ export function createScene({ changed, failed, blocked, samplePoster, report }) 
       }
       draw();
     }
+    paintPreview();
   }
 
   function freezeImage() {
@@ -213,7 +234,7 @@ export function createScene({ changed, failed, blocked, samplePoster, report }) 
     stage.replaceChildren();
     if(handoff)stage.append(handoff);
     else layer.remove();
-    if (dock) dock.hidden = true;
+    if (dock) { dock.hidden = true; dock.style.removeProperty('--codex-aurora-shade'); }
     dock = null;
     if(!handoff){
       html.removeAttribute(ACTIVE);
@@ -232,6 +253,8 @@ export function createScene({ changed, failed, blocked, samplePoster, report }) 
       paintPreview();
       return;
     }
+    const shouldLoop = !(config.browse && config.canStep);
+    if (media.loop !== shouldLoop) media.loop = shouldLoop;
     if (media.muted !== config.muted) media.muted = config.muted;
     if (media.volume !== config.volume / 100) media.volume = config.volume / 100;
     if (media.playbackRate !== config.speed) media.playbackRate = config.speed;
@@ -266,9 +289,12 @@ export function createScene({ changed, failed, blocked, samplePoster, report }) 
       failed(problem);
     });
     if (video) {
+      const source = media;
       media.muted = true;
-      media.loop = media.playsInline = true;
+      media.loop = !(config?.browse && config?.canStep);
+      media.playsInline = true;
       media.preload = 'auto';
+      on('ended', () => { if (source === media && !media.loop) ended?.(); });
       on('timeupdate', () => {
         changed();
         const back=stage.querySelector('.ca-wings-back');
@@ -281,6 +307,12 @@ export function createScene({ changed, failed, blocked, samplePoster, report }) 
       media.alt = '';
     }
     on(video ? 'loadeddata' : 'load', () => {
+      if (video && (!media.videoWidth || !media.videoHeight)) {
+        report('decode-4');
+        reset();
+        failed('视频无法播放：画面编码不受支持（如 mp4v 或部分 HEVC），请换用 H.264 MP4 或 WebM。');
+        return;
+      }
       handoff?.remove();
       handoff=null;
       ready = true;
@@ -294,7 +326,12 @@ export function createScene({ changed, failed, blocked, samplePoster, report }) 
       playback();
       report(video ? (config.paused ? 'paused' : 'video-ready') : 'image-ready');
       changed();
-      if (video && !item.poster) samplePoster(item, media);
+      if (video && !item.poster && !samplePoster(item, media)) {
+        const target = item, source = media;
+        source.requestVideoFrameCallback?.(() => {
+          if (source === media && item === target) samplePoster(target, source);
+        });
+      }
     });
     stage.append(media);
     if (item.open) {
@@ -321,6 +358,7 @@ export function createScene({ changed, failed, blocked, samplePoster, report }) 
     }
     if (!item) return;
     layer.style.setProperty('--codex-aurora-shade', options.shade + '%');
+    if (options.dock?.isConnected) options.dock.style.setProperty('--codex-aurora-shade', options.shade + '%');
     if (!ready) return;
     if (prev.dock !== options.dock || !layer.isConnected || (item.kind==='image' && prev.paused!==options.paused)) place();
     updateMode();

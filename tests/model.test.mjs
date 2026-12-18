@@ -28,6 +28,11 @@ test('single decode canvas stays inside budget and uses centered crop', () => {
 test('preferences normalize malformed values and preserve explicit audio settings', () => {
   assert.deepEqual(preferences(null), defaults);
   assert.equal(preferences({muted:true}).muted,true);
+  assert.equal(preferences({browse:true}).browse,true);
+  assert.equal(preferences({browse:'yes'}).browse,false);
+  assert.equal(preferences({interval:1800}).groupInterval,1800);
+  assert.equal(preferences({interval:0,groupInterval:60}).groupInterval,60);
+  assert.equal(preferences({groupInterval:-1}).groupInterval,30);
   assert.deepEqual(preferences({ layout: '__proto__', interval: -1, speed: 15, volume: NaN, muted: false }), defaults);
   assert.equal(preferences({shade: 500, blur: -2}).shade, 95);
   assert.equal(preferences({shade: 500, blur: -2}).blur, 0);
@@ -58,7 +63,9 @@ test('pet windows remain untouched', () => {
 
 test('portable Windows archive is self-contained', { skip: process.platform !== 'win32' }, async () => {
   const zip = unzipSync(await readFile('dist/codex-aurora-win-x64.zip'));
-  assert.deepEqual(Object.keys(zip).sort(), ['Codex Aurora.exe', 'LICENSE', 'README.md']);
+  const readme = await readFile('README.md', 'utf8');
+  const screenshots = [...readme.matchAll(/!\[[^\]]*\]\((docs\/screenshots\/[\w.-]+)\)/g)].map(m => m[1]);
+  assert.deepEqual(Object.keys(zip).sort(), ['Codex Aurora.exe', 'LICENSE', 'README.md', ...screenshots].sort());
   const { version } = JSON.parse(await readFile('package.json','utf8'));
   const exe = await readFile('dist/v' + version + '/Codex Aurora.exe');
   assert.deepEqual(Buffer.from(zip['Codex Aurora.exe']), exe);

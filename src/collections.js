@@ -1,6 +1,7 @@
 // Only stable IDs belong here. Blob URLs are valid only for the current view.
 const KEY = 'codex-aurora.collections.v1';
 const stable = item => item.saved || item.stream;
+const SORTS = new Set(['default','newest','oldest','name-asc','name-desc','size-desc','size-asc','video-first','image-first','random']);
 const ids = values => Array.isArray(values)
   ? [...new Set(values.filter(id => typeof id === 'string' && /^[a-z0-9-]{1,80}$/i.test(id)))]
   : [];
@@ -18,11 +19,19 @@ export function collections() {
   const favorites = new Set(ids(raw?.favorites));
   let recent = ids(raw?.recent).slice(0, 50);
   let order = ids(raw?.order);
+  let sort = SORTS.has(raw?.sort) ? raw.sort : 'default';
   const queue = Array.isArray(raw?.queue) ? ids(raw.queue) : null;
   const missing = new Map();
   return {
     favorites, groups, queue, starred, missing,
+    get sort() { return sort; },
+    setSort(value) { if (SORTS.has(value)) sort = value; },
     get order() { return order; },
+    prepend(newIds) {
+      const fresh = ids(newIds);
+      const seen = new Set(fresh);
+      order = fresh.concat(order.filter(id => !seen.has(id)));
+    },
     reorder(rows) {
       const sorted = rows.map(r=>r.id);
       const visible = new Set(sorted);
@@ -54,6 +63,7 @@ export function collections() {
       const data = {
         favorites: [...favorites].filter(keep), recent: recent.filter(keep),
         order: order.filter(keep),
+        sort,
         queue: queueIds,
         groups: [...groups].map(([title, members]) => ({title, members: members.filter(keep)}))
           .filter(g => g.members.length),

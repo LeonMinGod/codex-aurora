@@ -55,6 +55,100 @@ namespace CodexAurora {
             return found;
         }
 
+        static Dictionary<int, Process> FindCodexProcesses() {
+            var found = new Dictionary<int, Process>();
+            foreach (var p in Process.GetProcessesByName("ChatGPT")) {
+                bool keep = false;
+                try {
+                    if (IsCodex(p) && !p.HasExited && !found.ContainsKey(p.Id)) {
+                        found[p.Id] = p;
+                        keep = true;
+                    }
+                } catch { }
+                finally { if (!keep) p.Dispose(); }
+            }
+            return found;
+        }
+
+        internal static int ParseDebugPort(string commandLine) {
+            if (string.IsNullOrWhiteSpace(commandLine)) return 0;
+            if (Regex.IsMatch(commandLine, @"(?:^|\s)--type=", RegexOptions.IgnoreCase)) return 0;
+            var addrMatch = Regex.Match(commandLine, @"(?:^|\s)--remote-debugging-address=""?([^\s""]+)""?", RegexOptions.IgnoreCase);
+            if (addrMatch.Success) {
+                string addr = addrMatch.Groups[1].Value;
+                if (!string.Equals(addr, "127.0.0.1", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(addr, "::1", StringComparison.OrdinalIgnoreCase) &&
+                    !string.Equals(addr, "localhost", StringComparison.OrdinalIgnoreCase)) {
+                    return 0;
+                }
+            }
+            var portMatch = Regex.Match(commandLine, @"(?:^|\s)--remote-debugging-port=(\d+)");
+            if (!portMatch.Success) return 0;
+            int parsed;
+            if (!int.TryParse(portMatch.Groups[1].Value, out parsed)) return 0;
+            return parsed >= 1024 && parsed <= 65535 ? parsed : 0;
+        }
+
+        internal static CodexWindow TryAttachExisting() {
+            var verified = FindCodexProcesses();
+            if (verified.Count == 0) return null;
+            try {
+                using (var search = new ManagementObjectSearcher(@"root\cimv2",
+                    "SELECT ProcessId, CommandLine FROM Win32_Process WHERE Name = 'ChatGPT.exe'"))
+                using (var results = search.Get()) {
+                    foreach (var row in results) {
+                        int pid = Convert.ToInt32(row["ProcessId"]);
+                        Process proc;
+                        if (!verified.TryGetValue(pid, out proc)) continue;
+                        int debugPort = ParseDebugPort(row["CommandLine"] as string);
+                        if (debugPort > 0 && !proc.HasExited && HasLocalListener(debugPort, pid)) {
+                            verified.Remove(pid);
+                            return new CodexWindow(proc, debugPort);
+                        }
+                    }
+                }
+            } catch { }
+            finally {
+                foreach (var item in verified.Values) item.Dispose();
+            }
+            return null;
+        }
+
+        internal static bool TerminateExternal(CancellationToken token) {
+            var firstPass = FindCodexProcesses();
+            try {
+                foreach (var p in firstPass.Values) {
+                    try { if (!p.HasExited && p.MainWindowHandle != IntPtr.Zero) p.CloseMainWindow(); } catch { }
+                }
+            } finally {
+                foreach (var p in firstPass.Values) p.Dispose();
+            }
+            for (int i = 0; i < 20; i++) {
+                if (token.IsCancellationRequested) return false;
+                if (!AlreadyRunning()) return true;
+                if (token.WaitHandle.WaitOne(150)) return false;
+            }
+            var secondPass = FindCodexProcesses();
+            try {
+                foreach (var p in secondPass.Values) {
+                    try { if (!p.HasExited) p.Kill(); } catch { }
+                }
+            } finally {
+                foreach (var p in secondPass.Values) p.Dispose();
+            }
+            for (int i = 0; i < 27; i++) {
+                if (token.IsCancellationRequested) return false;
+                if (!AlreadyRunning()) return true;
+                if (token.WaitHandle.WaitOne(150)) return false;
+            }
+            return !AlreadyRunning();
+        }
+
+        CodexWindow(Process existing, int existingPort) {
+            owner = existing;
+            port = existingPort;
+        }
+
         internal CodexWindow() {
             if (AlreadyRunning()) throw new InvalidOperationException("Codex 正在运行。等待它正常退出后自动连接。");
             var socket = new TcpListener(IPAddress.Loopback, 0);
@@ -88,6 +182,12 @@ namespace CodexAurora {
             owner.Refresh();
             var handle = owner.MainWindowHandle;
             return handle == IntPtr.Zero || IsIconic(handle) || !IsWindowVisible(handle);
+        }
+
+        IntPtr MainHandle() {
+            if (Closed) return IntPtr.Zero;
+            owner.Refresh();
+            return owner.MainWindowHandle;
         }
 
         bool OwnsListener() {
@@ -154,7 +254,7 @@ namespace CodexAurora {
             }
         }
 
-        internal async Task<MediaBridge> Connect(bool remove, CancellationToken cancel) {
+        internal async Task<MediaBridge> Connect(bool remove, CancellationToken cancel, bool force = false) {
             string id = null;
             do {
                 cancel.ThrowIfCancellationRequested();
@@ -171,8 +271,8 @@ namespace CodexAurora {
                 var dest = new UriBuilder("ws", IPAddress.Loopback.ToString(), port, "devtools/page/" + id).Uri;
                 await ws.ConnectAsync(dest, cancel);
                 if (Closed) throw new InvalidOperationException("Codex 已关闭。");
-                var channel = new MediaBridge(ws, library, WindowHidden, remove ? null : new WebGuest(() => owner.MainWindowHandle));
-                await channel.Install(remove, Source(), cancel);
+                var channel = new MediaBridge(ws, library, WindowHidden, remove ? null : new WebGuest(MainHandle), MainHandle);
+                await channel.Install(remove, Source(), cancel, force);
                 return channel;
             } catch {
                 ws.Dispose();
@@ -189,6 +289,12 @@ namespace CodexAurora {
                 int localPort = ((IPEndPoint)self.LocalEndpoint).Port;
                 if (!HasLocalListener(localPort, current) || HasLocalListener(localPort, 0)) return false;
             } finally { self.Stop(); }
+            if (ParseDebugPort("\"C:\\Program Files\\WindowsApps\\OpenAI.Codex\\ChatGPT.exe\" --remote-debugging-address=127.0.0.1 --remote-debugging-port=56919") != 56919) return false;
+            if (ParseDebugPort("\"ChatGPT.exe\" --remote-debugging-port=56919") != 56919) return false;
+            if (ParseDebugPort("\"ChatGPT.exe\" --type=renderer --remote-debugging-port=56919") != 0) return false;
+            if (ParseDebugPort("\"ChatGPT.exe\" --remote-debugging-address=0.0.0.0 --remote-debugging-port=56919") != 0) return false;
+            if (ParseDebugPort("\"ChatGPT.exe\" --remote-debugging-port=80") != 0) return false;
+            if (ParseDebugPort("\"ChatGPT.exe\"") != 0) return false;
             var json = new JavaScriptSerializer();
             var target = json.Deserialize<Target>("{\"type\":\"page\",\"url\":\"app://-/index.html\"}");
             return MainPage(target.type, target.url) && !MainPage("page", "app://-/index.html?initialRoute=%2Favatar-overlay") &&

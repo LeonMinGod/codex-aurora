@@ -62,6 +62,90 @@ namespace CodexAurora {
         }
     }
 
+    // A server can return an interactive document even for a non-2xx response.
+    sealed class DocumentGuest : WebGuest {
+        CoreWebView2 page;
+        TaskCompletionSource<int> completed;
+        int views;
+        internal DocumentGuest(Form owner) : base(()=>owner.Handle,Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"qa-web")) {}
+
+        sealed class Status {
+            public bool prepared { get; set; }
+            public bool ready { get; set; }
+        }
+        async Task<Status> State(string op) {
+            var reply=await Request(new GuestRequest {op=op,mode="dock",width=800,height=600,right=800,bottom=600});
+            var json=new System.Web.Script.Serialization.JavaScriptSerializer();
+            return json.Deserialize<Status>(json.Serialize(reply));
+        }
+
+        protected override void Navigate(CoreWebView2 view, string url) {
+            if (page!=view) {
+                views++;
+                page=view;
+                view.AddWebResourceRequestedFilter("*",CoreWebView2WebResourceContext.All);
+                view.WebResourceRequested += (s,e)=>{
+                    var path=new Uri(e.Request.Uri).AbsolutePath;
+                    int code=path=="/check" ? 403 : path=="/busy" ? 503 : 200;
+                    var html="<!doctype html><button onclick='location.href=&quot;/ok&quot;'>Continue</button>"+
+                        "<a target='_blank' href='https://www.other.invalid/next'>Open link</a>";
+                    e.Response=view.Environment.CreateWebResourceResponse(new MemoryStream(Encoding.UTF8.GetBytes(html)),
+                        code,code==403?"Forbidden":code==503?"Service Unavailable":"OK","Content-Type: text/html");
+                };
+                view.NavigationCompleted += (s,e)=>completed.TrySetResult(e.HttpStatusCode);
+            }
+            base.Navigate(view,url);
+        }
+
+        async Task Document(string url,int expected) {
+            completed=new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var watch=System.Diagnostics.Stopwatch.StartNew();
+            if(url!=null) await Request(new GuestRequest {op="open",mode="dock",width=800,height=600,url=url});
+            else await page.ExecuteScriptAsync("document.querySelector('button').click()");
+            if(await Task.WhenAny(completed.Task,Task.Delay(4000))!=completed.Task || completed.Task.Result!=expected)
+                throw new InvalidDataException("Missing HTTP document");
+            var state=await State("poll");
+            Console.Error.WriteLine("HTTP {0} document={1}ms",expected,watch.ElapsedMilliseconds);
+            if(!state.ready || await page.ExecuteScriptAsync("!!document.querySelector('button')")!="true")
+                throw new InvalidDataException("Document closed");
+        }
+
+        async Task ExpectLocation(string url) {
+            var timeout=Task.Delay(4000);
+            while(!timeout.IsCompleted) {
+                var state=await State("poll");
+                if(page.Source==url && completed.Task.IsCompleted && completed.Task.Result==200 && state.ready)return;
+                await Task.Delay(20);
+            }
+            throw new InvalidDataException("Location not displayed");
+        }
+
+        internal async Task Check() {
+            var watch=System.Diagnostics.Stopwatch.StartNew();
+            var result=await State("prepare");
+            if(!result.prepared || views!=0)throw new InvalidDataException("Unexpected navigation");
+            Console.Error.WriteLine("blank view={0}ms",watch.ElapsedMilliseconds);
+            await Document("https://example.invalid/check",403);
+            await Document(null,200);
+            await Document("https://other.invalid/busy",503);
+            await Document(null,200);
+            const string anchor="https://other.invalid/ok#top";
+            await Request(new GuestRequest {op="open",mode="dock",width=800,height=600,url=anchor});
+            await ExpectLocation(anchor);
+            completed=new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
+            await page.CallDevToolsProtocolMethodAsync("Runtime.evaluate",
+                "{\"expression\":\"document.querySelector('a').click()\",\"userGesture\":true}");
+            // target=_blank becomes a background tab; the original page stays in front.
+            var deadline=Task.Delay(4000);
+            while(TabCount!=2 && !deadline.IsCompleted) { await State("poll"); await Task.Delay(20); }
+            if(TabCount!=2 || page.Source!=anchor) throw new InvalidDataException("Tab not opened");
+            await Request(new GuestRequest {op="close-tab",mode="dock",width=800,height=600,value=2});
+            if(TabCount!=1) throw new InvalidDataException("Tab not closed");
+            if(views!=1)throw new InvalidDataException("Controller recreated");
+            Console.Error.WriteLine("HTTP documents, same-view navigation, fragment, background tab and close OK");
+        }
+    }
+
     // In-memory HTTPS fixture. No external navigation, Store process, desktop
     // input or visible native window is involved in this test.
     sealed class FixtureGuest : WebGuest {
@@ -107,7 +191,7 @@ namespace CodexAurora {
                 video{width:100%;height:100%;object-fit:contain;max-width:640px}
                 aside{position:fixed;inset:0 0 0 75%;background:#00ff00;z-index:2147483647}</style>
                 <main><video autoplay loop muted playsinline controls></video></main><aside></aside><img src='/slow'><script defer src='/late'></script>
-                <button onclick='window.beforeAd=ticks;this.remove();window.open(&quot;https://popup.invalid/&quot;);location.assign(&quot;https://redirect.invalid/&quot;)'>test</button>
+                <button onclick='window.beforeAd=ticks;this.remove();window.open(&quot;https://popup.invalid/&quot;)'>test</button>
                 <script>const v=document.querySelector('video');let ticks=0,blurPaused=false;
                 window.addEventListener('blur',()=>{if(!v.paused){v.pause();blurPaused=true}});
                 v.requestVideoFrameCallback(function more(){ticks++;v.requestVideoFrameCallback(more)});
@@ -117,9 +201,6 @@ namespace CodexAurora {
             fixture=page;
             soundOn = !page.IsMuted;
             page.NewWindowRequested += (s,e) => { popup=e.Handled && e.IsUserInitiated; };
-            page.NavigationStarting += (s,e) => {
-                if(e.Uri=="https://redirect.invalid/") redirected=e.Cancel;
-            };
             page.WebResourceRequested += async (s,e) => {
                 if(e.Request.Uri==origin+"late") {
                     using(var deferral=e.GetDeferral()) {
@@ -148,6 +229,7 @@ namespace CodexAurora {
                 await page.CallDevToolsProtocolMethodAsync("Runtime.evaluate",
                     "{\"expression\":\"document.querySelector('button').click()\",\"userGesture\":true}");
                 await Task.Delay(400);
+                redirected = TabCount == 2; // the popup became a background tab
                 clicked = page.Source==origin && await page.ExecuteScriptAsync("top===self&&ticks>window.beforeAd&&!v.paused&&!document.querySelector('button')")=="true";
                 if(!clicked)return;
                 await page.ExecuteScriptAsync("v.pause()");
@@ -188,6 +270,7 @@ namespace CodexAurora {
                         if (!guest.restored || guest.navigations!=1 || !guest.clicked || !guest.advancing || !guest.early ||
                             !guest.soundOn || !guest.popup || !guest.redirected) throw new InvalidDataException();
                         using(var search=new SearchGuest(form)) await search.Check();
+                        using(var documents=new DocumentGuest(form)) await documents.Check();
                     } catch (Exception ex) {
                         Console.Error.WriteLine(ex.GetType().Name);
                         Environment.ExitCode = 1;
